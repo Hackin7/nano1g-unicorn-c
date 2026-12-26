@@ -3009,6 +3009,15 @@ void n1g_cpu_discard_icache(n1g_state_t *s) {
     }
 }
 
+/* Fast RAM is uncached, so firmware loads new code there without a cache
+ * command, and the other core may be the one that runs it. Each Unicorn
+ * instance only notices its own writes. */
+void n1g_cpu_sync_fastram_code(n1g_state_t *s) {
+    if (n1g_code_watch_changed(&s->fastram_code)) {
+        s->tb_flush_pending = true;
+    }
+}
+
 void n1g_cpu_flush_tb(n1g_state_t *s) {
     n1g_code_watch_reset(&s->sdram_code);
     n1g_code_watch_reset(&s->fastram_code);

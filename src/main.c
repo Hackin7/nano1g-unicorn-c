@@ -432,6 +432,11 @@ static bool disk_output_active(const n1g_opts_t *opts) {
            strcmp(opts->disk_path, opts->disk_out_path) == 0;
 }
 
+/* Real cores run in parallel, and firmware on one can rely on the other seeing
+ * a shared-memory change within a few dozen instructions. Apple's cross-core
+ * call queue runs a request twice, then deadlocks, if the caller is late. */
+#define DUAL_CORE_TURN_INSNS 32u
+
 static bool save_disk_output(n1g_state_t *s) {
     if (!disk_output_active(&s->opts)) {
         return true;
@@ -982,6 +987,7 @@ run_image:
                      s.opts.host_profile ? 1u : 0u);
         }
         uint64_t remaining = s.opts.max_insns;
+        uint32_t last_active_cores = 0u;
         while ((s.opts.run_forever || remaining > 0) && !stop_requested) {
             if (pause_requested) {
                 pause_until_continued(&s, &saved_disk_writes);
@@ -1049,32 +1055,45 @@ run_image:
             } else {
                 s.counters.halted_ticks++;
             }
-            uint64_t part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
-            bool cpu_ok = n1g_cpu_step_slice(&s, N1G_CORE_CPU, slice);
+            uint64_t part_started_ns = 0;
+            bool cores_ok = true;
+            bool cores_shared_slice = cpu_active && cop_active;
+            uint32_t left = slice;
+            while (cores_ok && left > 0u) {
+                bool both = s.cpu[N1G_CORE_CPU].running && !s.cpu[N1G_CORE_CPU].halted &&
+                            s.cpu[N1G_CORE_COP].running && !s.cpu[N1G_CORE_COP].halted;
+                uint32_t turn = both && left > DUAL_CORE_TURN_INSNS ? DUAL_CORE_TURN_INSNS : left;
+                left -= turn;
+                cores_shared_slice |= both;
+                part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
+                cores_ok = n1g_cpu_step_slice(&s, N1G_CORE_CPU, turn);
+                if (s.opts.host_profile) {
+                    host_profile_add(&host_profile.cpu_ns, part_started_ns);
+                    host_profile.cpu_calls++;
+                }
+                if (cores_ok && !s.cpu[N1G_CORE_COP].halted) {
+                    part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
+                    cores_ok = n1g_cpu_step_slice(&s, N1G_CORE_COP, turn);
+                    if (s.opts.host_profile) {
+                        host_profile_add(&host_profile.cop_ns, part_started_ns);
+                        host_profile.cop_calls++;
+                    }
+                }
+            }
             if (cpu_active) {
                 s.counters.cpu_slice_calls++;
             }
-            if (s.opts.host_profile) {
-                host_profile_add(&host_profile.cpu_ns, part_started_ns);
-                host_profile.cpu_calls++;
+            if (cop_active) {
+                s.counters.cop_slice_calls++;
             }
-            if (!cpu_ok) {
+            if (!cores_ok) {
                 break;
             }
-            if (!s.cpu[N1G_CORE_COP].halted) {
-                part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
-                bool cop_ok = n1g_cpu_step_slice(&s, N1G_CORE_COP, slice);
-                if (cop_active) {
-                    s.counters.cop_slice_calls++;
-                }
-                if (s.opts.host_profile) {
-                    host_profile_add(&host_profile.cop_ns, part_started_ns);
-                    host_profile.cop_calls++;
-                }
-                if (!cop_ok) {
-                    break;
-                }
+            uint32_t active_cores = (cpu_active ? 1u : 0u) | (cop_active ? 2u : 0u);
+            if (cores_shared_slice || active_cores != last_active_cores) {
+                n1g_cpu_sync_fastram_code(&s);
             }
+            last_active_cores = active_cores;
             part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
             n1g_bus_tick(&s);
             s.counters.timing_boundaries++;
