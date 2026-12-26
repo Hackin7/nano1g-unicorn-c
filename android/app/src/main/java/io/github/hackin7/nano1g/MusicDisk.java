@@ -1,7 +1,10 @@
 package io.github.hackin7.nano1g;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,7 +39,7 @@ final class MusicDisk {
             List<Track> fresh = new ArrayList<>();
             long needed = 0;
             for (Track track : tracks) {
-                if (volume.holds(folder, track.file)) continue;
+                if (volume.holds(folder, track.file) || holds(fresh, track.file)) continue;
                 fresh.add(track);
                 needed += track.file.length();
             }
@@ -49,6 +52,24 @@ final class MusicDisk {
             else addToRockbox(volume, folder, fresh);
             volume.flush();
             return fresh.size();
+        }
+    }
+
+    private static boolean holds(List<Track> tracks, File file) throws IOException {
+        for (Track track : tracks)
+            if (track.file.length() == file.length() && matches(track.file, file)) return true;
+        return false;
+    }
+
+    private static boolean matches(File one, File two) throws IOException {
+        try (InputStream a = new BufferedInputStream(new FileInputStream(one));
+                InputStream b = new BufferedInputStream(new FileInputStream(two))) {
+            int next;
+            do {
+                next = a.read();
+                if (next != b.read()) return false;
+            } while (next >= 0);
+            return true;
         }
     }
 
