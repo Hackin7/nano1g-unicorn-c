@@ -201,13 +201,17 @@ void n1g_dev_i2s_tick(n1g_state_t *s) {
         uint32_t channel = (uint32_t)(produced & 1u);
         int16_t input = 0;
         int16_t output = 0;
-        if (s->i2s.tx_fill > 0u) {
+        /* An underrun lasts a whole stereo frame, so a refill between the two
+         * halves cannot swap left and right. */
+        if (channel == 0u) {
+            s->i2s.underrun_active = s->i2s.underrun_active && s->i2s.tx_fill < 2u;
+        }
+        if (channel == 0u ? s->i2s.tx_fill >= 2u : !s->i2s.underrun_active) {
             input = s->i2s.tx_fifo[s->i2s.tx_head];
             output = codec_output_sample(s, input, channel);
             s->i2s.tx_head = (s->i2s.tx_head + 1u) % N1G_I2S_TX_DEPTH;
             s->i2s.tx_fill--;
             s->i2s.tx_drained_halfwords++;
-            s->i2s.underrun_active = false;
         } else {
             if (!s->i2s.underrun_active) {
                 s->i2s.underruns++;

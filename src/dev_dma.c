@@ -202,7 +202,7 @@ static void complete_buffer(n1g_state_t *s, uint32_t *regs, n1g_dma_channel_t *c
         regs[cmd_index] = cmd & ~DMA_CMD_START;
     }
     if (reload) {
-        ch->cur_addr = ch_field(regs, channel, 0x10u);
+        ch->cur_addr = ch_field(regs, channel, 0x10u) & ~3u;
         ch->bytes_left = ch->programmed_bytes;
         ch->burst_bytes = 0u;
         ch->active = true;
@@ -250,8 +250,12 @@ static void service_channel(n1g_state_t *s, uint32_t *regs, n1g_dma_channel_t *c
 static void arm_channel(n1g_state_t *s, uint32_t *regs, n1g_dma_channel_t *ch,
                         uint32_t channel, bool raise_irq, bool count_audio) {
     uint32_t cmd = ch_cmd(regs, channel);
-    uint32_t bytes = (cmd & 0xfffcu) + 4u;
-    ch->cur_addr = ch_field(regs, channel, 0x10u);
+    uint32_t ram_addr = ch_field(regs, channel, 0x10u);
+    /* Beats are whole words. Rockbox splits buffers at rate/64 bytes, which
+     * leaves the next address unaligned; the transfer covers every word from
+     * RAM through RAM + size. */
+    uint32_t bytes = (((ram_addr & 3u) + (cmd & DMA_CMD_SIZE_MASK)) & ~3u) + 4u;
+    ch->cur_addr = ram_addr & ~3u;
     ch->bytes_left = bytes;
     ch->programmed_bytes = bytes;
     ch->burst_bytes = 0u;
