@@ -178,6 +178,7 @@ typedef struct n1g_evp {
 
 typedef struct n1g_memcon {
     uint32_t regs[0x10000 / 4];
+    uint32_t last_discard_offset;
 } n1g_memcon_t;
 
 typedef struct n1g_sysregs {
