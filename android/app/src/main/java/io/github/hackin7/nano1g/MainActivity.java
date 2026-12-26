@@ -280,18 +280,15 @@ public final class MainActivity extends Activity {
                         AppleDisk.build(in, part);
                     }
                 }
-                if (!cancelled && !destroyed && !part.renameTo(file(APPLE_INSTALLED)))
-                    throw new IOException("cannot save the disk");
             } catch (IOException | SecurityException e) {
                 Log.e(TAG, "cannot install Apple firmware", e);
                 if (e instanceof EOFException) error = getString(R.string.incomplete);
                 else if (e instanceof UnknownHostException) error = getString(R.string.offline);
                 else error = e.getMessage();
-            } finally {
-                if (part != null) part.delete();
             }
+            File disk = part;
             String message = error;
-            main.post(() -> finish(message));
+            main.post(() -> finish(disk, message));
         }
 
         private void download(File part) throws IOException {
@@ -327,8 +324,12 @@ public final class MainActivity extends Activity {
             };
         }
 
-        private void finish(String error) {
+        // Replaces the disk here because Cancel is also handled on the main thread.
+        private void finish(File disk, String error) {
             install = null;
+            if (error == null && !cancelled && !destroyed && !disk.renameTo(file(APPLE_INSTALLED)))
+                error = "cannot save the disk";
+            if (disk != null) disk.delete();
             if (destroyed) return;
             dialog.dismiss();
             if (cancelled) return;
