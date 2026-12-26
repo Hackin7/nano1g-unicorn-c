@@ -252,6 +252,8 @@ typedef struct n1g_serial {
 
 typedef struct n1g_gpio {
     uint32_t regs[0xa00 / 4];
+    uint32_t frame_sync_usec; /* position within the current LCD frame */
+    bool frame_sync_low;
 } n1g_gpio_t;
 
 typedef struct n1g_pcf_backup {

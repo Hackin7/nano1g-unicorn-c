@@ -20,12 +20,36 @@
 
 #define GPIO_HI_IRQ     (1u << 0u)
 
+#define GPIOA_FRAME_SYNC 0x01u
+
 static int expect_true(bool condition, const char *message) {
     if (!condition) {
         fprintf(stderr, "%s\n", message);
         return 1;
     }
     return 0;
+}
+
+static int check_frame_sync(n1g_state_t *s) {
+    s->opts.rtc_usec_per_tick = 8u;
+    for (uint32_t i = 0; i < 5000u; i++) {
+        n1g_dev_gpio_tick(s);
+    }
+    int failed = expect_true((n1g_dev_gpio_read(s, 0x40u, 4) & GPIOA_FRAME_SYNC) == 0u,
+                             "frame sync latched while its interrupt was disabled");
+
+    n1g_dev_gpio_write(s, 0x850u, 2, (GPIOA_FRAME_SYNC << 8u) | 0xffu);
+    uint32_t pulses = 0;
+    for (uint32_t i = 0; i < 125000u; i++) { /* one second */
+        n1g_dev_gpio_tick(s);
+        if ((s->intc.hi_cpu_status & 1u) != 0u) {
+            pulses++;
+            n1g_dev_gpio_write(s, 0x70u, 1, GPIOA_FRAME_SYNC);
+        }
+    }
+    return failed ||
+           expect_true(pulses >= 59u && pulses <= 60u,
+                       "LCD frame sync did not interrupt about 60 times per second");
 }
 
 int main(void) {
@@ -87,6 +111,9 @@ int main(void) {
     n1g_dev_gpio_write(&s, GPIOL_INT_CLR, 4, GPIOL_MAIN | GPIOL_USB);
     failed |= expect_true((s.intc.hi_cpu_status & GPIO_HI_IRQ) == 0u,
                           "charger GPIO interrupt acknowledgement left IRQ 32 asserted");
+
+    memset(&s, 0, sizeof(s));
+    failed |= check_frame_sync(&s);
 
     if (!failed) {
         puts("gpio power unit ok");

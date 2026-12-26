@@ -48,6 +48,8 @@ void n1g_dev_dma_tick(n1g_state_t *s);
 
 uint32_t n1g_dev_gpio_read(n1g_state_t *s, uint32_t offset, uint32_t size);
 void n1g_dev_gpio_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32_t value);
+void n1g_dev_gpio_tick(n1g_state_t *s);
+bool n1g_dev_gpio_frame_sync_enabled(const n1g_state_t *s);
 bool n1g_dev_gpio_set_hold(n1g_state_t *s, bool engaged);
 bool n1g_dev_gpio_set_chargers(n1g_state_t *s, bool main_connected, bool usb_connected);
 

@@ -18,6 +18,7 @@
 #define DMA_STATUS_BUSY (1u << 31)
 #define DMA_IRQ_BIT (1u << 26)
 #define DMA_REQ_IIS (2u << 16)
+#define DMA_LCD_START (DMA_CMD_START | DMA_CMD_INTR | DMA_CMD_SINGLE | DMA_CMD_WAIT_REQ)
 
 #define GUEST_MANAGER 0x10705ba0u
 #define GUEST_ACTIVE_HEAD 0x1070be1cu
@@ -60,7 +61,13 @@ static int check_register_model(n1g_state_t *s) {
     n1g_dev_dma_write(s, DMA_CH_BASE + 0x18u, 4, N1G_LCD2_BASE + 0x100u);
     n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_CMD_WAIT_REQ | (16u - 4u));
     n1g_dev_dma_tick(s);
-    int failed = expect_true(s->counters.lcd_words == 0u,
+    int failed = expect_true(!s->dma.ch[0].active,
+                             "WAIT_REQ started the channel without START");
+
+    n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_LCD_START | (16u - 4u));
+    n1g_dev_dma_tick(s);
+    failed = failed ||
+                 expect_true(s->counters.lcd_words == 0u,
                              "LCD DMA ran before the block request") ||
                  expect_true(s->dma.ch[0].active, "flow-controlled DMA did not go busy when armed") ||
                  expect_true((n1g_dev_dma_read(s, DMA_CH_BASE + 0x04u, 4) & DMA_STATUS_BUSY) != 0u,
@@ -116,7 +123,7 @@ static int check_register_model(n1g_state_t *s) {
      * two-pixel request so only one beat is pulled. */
     n1g_dev_lcd2_write(s, 0x24u, 4, 0u);
     n1g_dev_lcd2_write(s, 0x20u, 4, 0x35000080u);
-    n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_CMD_WAIT_REQ | (16u - 4u));
+    n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_LCD_START | (16u - 4u));
     n1g_dev_lcd2_write(s, 0x24u, 4, 3u);
     n1g_dev_lcd2_write(s, 0x20u, 4, 0x35000080u);
     n1g_dev_dma_tick(s);
@@ -137,7 +144,7 @@ static int check_register_model(n1g_state_t *s) {
 
     n1g_dev_dma_write(s, DMA_CH_BASE + 0x10u, 4, src);
     n1g_dev_dma_write(s, DMA_CH_BASE + 0x18u, 4, N1G_LCD2_BASE + 0x100u);
-    n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_CMD_WAIT_REQ | (16u - 4u));
+    n1g_dev_dma_write(s, DMA_CH_BASE, 4, DMA_LCD_START | (16u - 4u));
     n1g_dev_lcd2_write(s, 0x24u, 4, 16u - 1u);
     n1g_dev_lcd2_write(s, 0x20u, 4, 0x35000080u);
     n1g_dev_dma_tick(s);

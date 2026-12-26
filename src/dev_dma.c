@@ -12,26 +12,23 @@
  * DMA: CMD +0x00, STATUS +0x04, RAM +0x10, FLAGS +0x14, peripheral +0x18,
  * INCR +0x1c. Master control, status, and request-enable sit at +0x00/+0x04/+0x08.
  *
- * A channel becomes busy when CMD.START is written, or when CMD.WAIT_REQ is
- * written onto a channel that was not already started. Clearing START stops
- * the channel and does not arm WAIT_REQ in that same write (Rockbox's
- * dma_tx_stop keeps WAIT_REQ set). WAIT_REQ paces beats on a peripheral
- * request: I2S TX FIFO space (request 2) or an open LCD2 block (request 11).
+ * A channel becomes busy only when CMD.START is written, and clearing START
+ * stops it. WAIT_REQ paces beats on a peripheral request: I2S TX FIFO space
+ * (request 2) or an open LCD2 block (request 11). Apple's LCD driver writes
+ * WAIT_REQ while it configures the channel and START later, from the task that
+ * the LCD frame-sync interrupt wakes.
  * The peripheral port is the programmed address, so a command that names the
  * LCD2 or I2S FIFO still runs when the request-id field is left at 0.
  *
  * Completion reloads the status size field from CMD. CMD.SINGLE clears START.
- * End-of-count sets STATUS.INTR and IRQ 26 when CMD.INTR is set. A flow
- * transfer armed with WAIT_REQ and without START also completes with that
- * interrupt: that is the LCD programming shape, and the interrupt is what
- * lets the guest retire its own transfer record. Reading APB STATUS returns
- * the pending interrupt and then clears it. AHB STATUS keeps the flag until
- * software writes 1 to the interrupt bit. Bit 26 of STATUS is the
+ * End-of-count sets STATUS.INTR and IRQ 26 when CMD.INTR is set. Reading APB
+ * STATUS returns the pending interrupt and then clears it. AHB STATUS keeps the
+ * flag until software writes 1 to the interrupt bit. Bit 26 of STATUS is the
  * channel-present bit Apple's controller probe reads back on an idle channel.
  *
  * Nothing here reads or writes guest DMA-manager lists. Those lists are
- * firmware. The old host-side linker was papering over a missing busy flag
- * and a missing completion interrupt.
+ * firmware. The old host-side linker was papering over the missing LCD
+ * frame-sync interrupt (dev_gpio.c).
  */
 
 #define DMA_CH_BASE 0x1000u
@@ -172,8 +169,7 @@ static void complete_buffer(n1g_state_t *s, uint32_t *regs, n1g_dma_channel_t *c
                             dma_sink_t sink) {
     uint32_t cmd_index = (DMA_CH_BASE + channel * DMA_CH_STRIDE) / 4u;
     uint32_t cmd = regs[cmd_index];
-    bool flow_arm = (cmd & DMA_CMD_START) == 0u && (cmd & DMA_CMD_WAIT_REQ) != 0u;
-    bool want_eoc = (cmd & DMA_CMD_INTR) != 0u || flow_arm;
+    bool want_eoc = (cmd & DMA_CMD_INTR) != 0u;
     bool reload = (cmd & DMA_CMD_START) != 0u && (cmd & DMA_CMD_SINGLE) == 0u;
 
     if (sink == DMA_SINK_LCD && channel < DMA_APB_CH_COUNT && raise_irq) {
@@ -299,10 +295,6 @@ static void on_command(n1g_state_t *s, uint32_t *regs, n1g_dma_channel_t *ch,
                 dma_irq_sync(s);
             }
         }
-        return;
-    }
-    if ((new_cmd & DMA_CMD_WAIT_REQ) != 0u) {
-        arm_channel(s, regs, ch, channel, raise_irq, count_audio);
         return;
     }
     ch->active = false;

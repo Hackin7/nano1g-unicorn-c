@@ -25,7 +25,7 @@ fill_loop:
     str r1, [r0, #0x10]
     ldr r1, =0x70008b00
     str r1, [r0, #0x18]
-    ldr r1, =0x010000fc
+    ldr r1, =0x850000fc
     str r1, [r0]
 
     ldr r7, =0x7000a000

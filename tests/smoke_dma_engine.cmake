@@ -45,7 +45,7 @@ foreach(profile rockbox apple)
   endif()
 
   set(output "${stdout}\n${stderr}")
-  set(expected "dump32 addr=0x40000100 0x04000000 0x440000fc 0x410000fc 0x00000000 0x040000fc")
+  set(expected "dump32 addr=0x40000100 0x04000000 0x440000fc 0x450000fc 0x00000000 0x040000fc")
   string(FIND "${output}" "${expected}" dma_pos)
   if(dma_pos EQUAL -1)
     message(FATAL_ERROR "DMA engine smoke (${profile}) observed wrong DMA state: ${output}")
