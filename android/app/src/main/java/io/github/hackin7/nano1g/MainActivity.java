@@ -67,6 +67,9 @@ public final class MainActivity extends Activity {
 
     private void startEmulator() {
         try {
+            // Left behind if Android killed the emulator during a save.
+            File[] partial = getFilesDir().listFiles((dir, name) -> name.startsWith(SAVED_DISK + ".part"));
+            if (partial != null) for (File file : partial) file.delete();
             File firmware = extract(FIRMWARE);
             File seed = extract(DISK);
             File saved = new File(getFilesDir(), SAVED_DISK);
