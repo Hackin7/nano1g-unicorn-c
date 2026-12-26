@@ -19,6 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -915,8 +918,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef SIGTSTP
     /* A paused process can be killed without warning, so SIGTSTP saves the
-     * --disk-out image before idling until SIGCONT. */
-    if (opts.disk_out_path && opts.run_forever) {
+     * --disk-out image before idling until SIGCONT. On a terminal, Ctrl-Z
+     * keeps its normal meaning. */
+    if (opts.disk_out_path && opts.run_forever && !isatty(STDIN_FILENO) && !isatty(STDERR_FILENO)) {
         signal(SIGTSTP, handle_pause_signal);
         signal(SIGCONT, handle_pause_signal);
     }
