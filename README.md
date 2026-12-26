@@ -156,6 +156,23 @@ Manual emulator outputs should go under `tmp/`, which is gitignored. For
 example, use `--ppm tmp/apple-language.ppm` rather than writing PPMs into the
 repo root.
 
+### Android
+
+`android/` is an app that runs the emulator as a child process and shows the
+web UI in a WebView. It needs JDK 17, `pkg-config`, CMake, and an Android SDK
+with NDK 26.3.11579264, platform 34 and build-tools 34:
+
+```sh
+export ANDROID_HOME=~/android-sdk
+scripts/fetch_rockbox.sh
+android/build_native.sh          # arm64-v8a and x86_64
+cd android && ./gradlew assembleDebug
+```
+
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It bundles the
+Rockbox firmware and disk; Apple firmware is not included. The emulator is
+paused while the app is in the background and saves its disk when closed.
+
 ## Run
 
 ```bash

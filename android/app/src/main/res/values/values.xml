@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iPod nano</string>
+    <string name="start_failed">Could not start the emulator: %1$s</string>
+    <color name="desk">#c5c8ce</color>
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/desk</item>
+        <item name="android:statusBarColor">@color/desk</item>
+        <item name="android:navigationBarColor">@color/desk</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

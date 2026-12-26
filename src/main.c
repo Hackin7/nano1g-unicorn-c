@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "nano1g/cpu_unicorn.h"
 #include "nano1g/bus.h"
 #include "nano1g/devices.h"
@@ -52,7 +56,7 @@ static uint64_t host_profile_now_ns(void) {
            remainder * 1000000000ull / (uint64_t)frequency.QuadPart;
 #else
     struct timespec ts;
-    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) {
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
