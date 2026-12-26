@@ -1,3 +1,7 @@
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "nano1g/disk_ata.h"
 
 #include "nano1g/firmware.h"
@@ -226,13 +230,27 @@ bool n1g_disk_save(n1g_state_t *s, const char *path) {
     if (!path || !s->disk.data || s->disk.size == 0) {
         return false;
     }
-    FILE *f = fopen(path, "wb");
+    /* Write beside the target so an interrupted save keeps the last good disk. */
+    char part[4096];
+    int len = snprintf(part, sizeof(part), "%s.part", path);
+    if (len < 0 || (size_t)len >= sizeof(part)) {
+        return false;
+    }
+    FILE *f = fopen(part, "wb");
     if (!f) {
         return false;
     }
     bool ok = fwrite(s->disk.data, 1, s->disk.size, f) == s->disk.size;
     if (fclose(f) != 0) {
         ok = false;
+    }
+#ifdef _WIN32
+    ok = ok && MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING);
+#else
+    ok = ok && rename(part, path) == 0;
+#endif
+    if (!ok) {
+        remove(part);
     }
     if (ok) {
         n1g_info(s, "saved disk %s size=%zu", path, s->disk.size);

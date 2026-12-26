@@ -26,6 +26,7 @@
 #endif
 
 static volatile sig_atomic_t stop_requested;
+static volatile sig_atomic_t pause_requested;
 
 typedef struct n1g_host_profile {
     uint64_t started_ns;
@@ -128,6 +129,12 @@ static void handle_stop_signal(int sig) {
     (void)sig;
     stop_requested = 1;
 }
+
+#ifdef SIGTSTP
+static void handle_pause_signal(int sig) {
+    pause_requested = sig == SIGTSTP;
+}
+#endif
 
 static const char apple_stage0_label[] = "Apple stage0 canary";
 static const char apple_direct_label[] = "Apple OS direct diagnostic";
@@ -729,6 +736,15 @@ static bool restart_images_ready(const n1g_opts_t *opts, char *err, size_t err_l
     return true;
 }
 
+static void pause_until_continued(n1g_state_t *s, uint64_t *saved_writes) {
+    if (s->counters.disk_writes != *saved_writes && save_disk_output(s)) {
+        *saved_writes = s->counters.disk_writes;
+    }
+    while (pause_requested && !stop_requested) {
+        n1g_web_sleep_ms(50u);
+    }
+}
+
 static int perform_web_restart(n1g_state_t *s, n1g_web_server_t *web, const char *preset,
                                bool *state_active, int *exit_code) {
     char err[192];
@@ -744,6 +760,9 @@ static int perform_web_restart(n1g_state_t *s, n1g_web_server_t *web, const char
         return WEB_RESTART_STOP;
     }
     n1g_opts_t previous = s->opts;
+    if (disk_output_active(&previous)) {
+        previous.disk_path = previous.disk_out_path;
+    }
     n1g_pcf_backup_t pcf_backup;
     n1g_dev_i2c_save_pcf(s, &pcf_backup);
     destroy_state(s);
@@ -894,6 +913,14 @@ int main(int argc, char **argv) {
 #ifdef SIGTERM
     signal(SIGTERM, handle_stop_signal);
 #endif
+#ifdef SIGTSTP
+    /* A paused process can be killed without warning, so SIGTSTP saves the
+     * --disk-out image before idling until SIGCONT. */
+    if (opts.disk_out_path && opts.run_forever) {
+        signal(SIGTSTP, handle_pause_signal);
+        signal(SIGCONT, handle_pause_signal);
+    }
+#endif
 
     if (!init_state(&s, opts)) {
         return 1;
@@ -923,6 +950,7 @@ run_image:
         n1g_host_profile_t host_profile;
         memset(&host_profile, 0, sizeof(host_profile));
         n1g_pacer_t pacer = {0};
+        uint64_t saved_disk_writes = 0;
         if (s.opts.host_profile) {
             host_profile.started_ns = host_profile_now_ns();
         }
@@ -947,6 +975,9 @@ run_image:
         }
         uint64_t remaining = s.opts.max_insns;
         while ((s.opts.run_forever || remaining > 0) && !stop_requested) {
+            if (pause_requested) {
+                pause_until_continued(&s, &saved_disk_writes);
+            }
             uint32_t slice = s.opts.slice_insns;
             if (!s.opts.run_forever && remaining < slice) {
                 slice = (uint32_t)remaining;

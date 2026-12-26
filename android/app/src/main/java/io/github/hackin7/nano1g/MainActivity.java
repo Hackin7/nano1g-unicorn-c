@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private static final String DISK = "ipodhd-rockbox-nano-gpt.img";
     private static final String SAVED_DISK = "ipod-disk.img";
     private static final int SIGCONT = 18;
-    private static final int SIGSTOP = 19;
+    private static final int SIGTSTP = 20;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WebView web;
@@ -103,7 +103,7 @@ public final class MainActivity extends Activity {
             stopEmulator();
             return;
         }
-        if (!visible) signal(SIGSTOP);
+        if (!visible) signal(SIGTSTP);
         url = "http://127.0.0.1:" + port + "/";
         web.loadUrl(url);
     }
@@ -169,7 +169,8 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         visible = false;
         web.onPause();
-        signal(SIGSTOP);
+        // Saves the disk, then idles: Android may kill a background app without onDestroy.
+        signal(SIGTSTP);
         super.onStop();
     }
 

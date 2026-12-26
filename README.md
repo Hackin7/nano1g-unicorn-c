@@ -171,7 +171,7 @@ cd android && ./gradlew assembleDebug
 
 The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It bundles the
 Rockbox firmware and disk; Apple firmware is not included. The emulator is
-paused while the app is in the background and saves its disk when closed.
+paused and its disk saved whenever the app goes to the background.
 
 ## Run
 
