@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private static final String FIRMWARE = "rockbox.ipod";
     private static final String DISK = "ipodhd-rockbox-nano-gpt.img";
     private static final String SAVED_DISK = "ipod-disk.img";
+    private static final Object DISK_LOCK = new Object();
     private static final int SIGCONT = 18;
     private static final int SIGTSTP = 20;
 
@@ -66,6 +67,13 @@ public final class MainActivity extends Activity {
     }
 
     private void startEmulator() {
+        // A closing activity's emulator may still be saving the disk this one is about to load.
+        synchronized (DISK_LOCK) {
+            if (!destroyed) runEmulator();
+        }
+    }
+
+    private void runEmulator() {
         try {
             // Left behind if Android killed the emulator during a save.
             File[] partial = getFilesDir().listFiles((dir, name) -> name.startsWith(SAVED_DISK + ".part"));
@@ -89,6 +97,8 @@ public final class MainActivity extends Activity {
             main.post(() -> onStarted(process, port));
             try (BufferedReader out = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 for (String line; (line = out.readLine()) != null; ) Log.i(TAG, line);
+            } finally {
+                waitForExit(process);
             }
             Log.i(TAG, "emulator exited");
         } catch (IOException e) {
@@ -97,6 +107,14 @@ public final class MainActivity extends Activity {
             Log.e(TAG, "cannot start the emulator", e);
             main.post(() -> Toast.makeText(this, getString(R.string.start_failed, e.getMessage()),
                     Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private static void waitForExit(Process process) {
+        try {
+            process.waitFor();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
