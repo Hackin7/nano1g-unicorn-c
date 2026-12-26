@@ -48,32 +48,33 @@ final class AppleDisk {
         try (RandomAccessFile disk = new RandomAccessFile(out, "rw")) {
             disk.setLength(0);
             disk.setLength((long) DISK_SECTORS * SECTOR);
-            writeFirmware(ipsw, disk);
-            checkFirmware(disk);
+            checkFirmware(disk, writeFirmware(ipsw, disk));
             writePartitionTable(disk);
             writeVolume(disk);
             disk.getFD().sync();
         }
     }
 
-    private static void writeFirmware(InputStream ipsw, RandomAccessFile disk) throws IOException {
+    /** Returns the size of the firmware in bytes. */
+    private static long writeFirmware(InputStream ipsw, RandomAccessFile disk) throws IOException {
         ZipInputStream zip = new ZipInputStream(new BufferedInputStream(ipsw, 1 << 16));
         for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
             if (!entry.getName().startsWith("Firmware-")) continue;
             long room = (long) (FAT_START - FIRMWARE_START) * SECTOR;
+            long size = 0;
             disk.seek((long) FIRMWARE_START * SECTOR);
             byte[] buffer = new byte[1 << 16];
             for (int n; (n = zip.read(buffer)) > 0; ) {
-                room -= n;
-                if (room < 0) throw new IOException("this firmware is too big for a first-generation nano");
+                size += n;
+                if (size > room) throw new IOException("this firmware is too big for a first-generation nano");
                 disk.write(buffer, 0, n);
             }
-            return;
+            return size;
         }
         throw new IOException("this is not an iPod .ipsw file");
     }
 
-    private static void checkFirmware(RandomAccessFile disk) throws IOException {
+    private static void checkFirmware(RandomAccessFile disk, long length) throws IOException {
         ByteBuffer header = read(disk, FIRMWARE_START, 1);
         if (header.getInt(0x100) != 0x5b68695d) throw new IOException("this is not iPod firmware");
         long directory = (header.getInt(0x104) & 0xffffffffL) + SECTOR;
@@ -84,6 +85,8 @@ final class AppleDisk {
             if (entries.getInt(at + 4) != 0x6f736f73) continue; // "osos"
             long start = FIRMWARE_START + 1 + (entries.getInt(at + 12) & 0xffffffffL) / SECTOR;
             long size = entries.getInt(at + 16) & 0xffffffffL;
+            if ((start - FIRMWARE_START) * SECTOR + size > length)
+                throw new IOException("the firmware in this file is incomplete");
             if (start == LOADER_OSOS_SECTOR && size > 0 && size <= (long) LOADER_OSOS_SECTORS * SECTOR
                     && entries.getInt(at + 20) == 0x10000000) return;
             break;
