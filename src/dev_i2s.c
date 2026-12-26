@@ -52,6 +52,9 @@ static void clear_tx_fifo(n1g_state_t *s, bool reset_clock) {
     s->i2s.tx_fill = 0;
     s->i2s.tx_head = 0;
     s->i2s.tx_tail = 0;
+    /* A half-played frame ends in silence instead of taking the next left
+     * sample as its right one. */
+    s->i2s.frame_valid = false;
     if (reset_clock) {
         s->i2s.drain_acc = 0;
         s->i2s.underrun_active = false;

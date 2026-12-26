@@ -16,6 +16,13 @@
     <string name="incomplete">the file is incomplete</string>
     <string name="offline">no connection to Apple</string>
     <string name="no_picker">No app here can open files</string>
+    <string name="adding_music">Adding music</string>
+    <string name="music_added">Added %1$d of %2$d songs. The iPod is restarting.</string>
+    <string name="music_skipped">Could not add:\n%1$s</string>
+    <string name="music_present">Those songs are already on the iPod.</string>
+    <string name="music_failed">Could not add music: %1$s</string>
+    <string name="cannot_play">%1$s (%2$s cannot play this file)</string>
+    <string name="cannot_read">%1$s (cannot be read)</string>
     <color name="desk">#c5c8ce</color>
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/desk</item>
