@@ -228,6 +228,12 @@ class Allocator(object):
         return start
 
 
+# Readers classify a volume with fewer clusters than this as FAT16.
+FAT32_MIN_CLUSTERS = 65525
+# Kept free after the partition for a backup GPT (make_gpt_rockbox_disk.py).
+GPT_TAIL = 33
+
+
 def fat_geometry(part_sectors):
     fat_sectors = 1
     while True:
@@ -236,7 +242,9 @@ def fat_geometry(part_sectors):
             raise SystemExit("partition is too small for FAT32")
         clusters = data_sectors  # 1 sector per cluster
         need = ((clusters + 2) * 4 + SECTOR - 1) // SECTOR
-        if need == fat_sectors:
+        if need <= fat_sectors:
+            if clusters < FAT32_MIN_CLUSTERS:
+                raise SystemExit("partition is too small for FAT32")
             return fat_sectors, clusters
         fat_sectors = need
 
@@ -254,7 +262,7 @@ def build_image(root, part_sectors):
             % (used_clusters, cluster_capacity)
         )
 
-    image = bytearray((PART_START + part_sectors) * SECTOR)
+    image = bytearray((PART_START + part_sectors + GPT_TAIL) * SECTOR)
     write_mbr(image, part_sectors)
 
     part_off = PART_START * SECTOR
@@ -440,7 +448,7 @@ def main():
     total_sectors = args.mib * 1024 * 1024 // SECTOR
     if total_sectors <= PART_START + RESERVED + 64:
         raise SystemExit("disk size is too small")
-    part_sectors = total_sectors - PART_START
+    part_sectors = total_sectors - PART_START - GPT_TAIL
     root = scan_tree(args.source)
     root.name = ""
     image, used, capacity = build_image(root, part_sectors)
