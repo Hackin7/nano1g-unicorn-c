@@ -916,6 +916,10 @@ int main(int argc, char **argv) {
 #ifdef SIGTERM
     signal(SIGTERM, handle_stop_signal);
 #endif
+#ifdef SIGPIPE
+    /* The log reader may go away first; the final disk save must still run. */
+    if (opts.disk_out_path) signal(SIGPIPE, SIG_IGN);
+#endif
 #ifdef SIGTSTP
     /* A paused process can be killed without warning, so SIGTSTP saves the
      * --disk-out image before idling until SIGCONT. On a terminal, Ctrl-Z
