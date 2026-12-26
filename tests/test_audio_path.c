@@ -213,6 +213,20 @@ int main(void) {
              expect_true(s.i2s.pcm_ring[2] > 0 && s.i2s.pcm_ring[3] < 0,
                          "left and right swapped after an underrun");
 
+    /* Clearing the FIFO between the two halves must not underflow it. */
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, 1u << 31u);
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, IIS_TXFIFOEN);
+    n1g_dev_i2s_write(&s, IISFIFO_WR, 4, 0x40004000u);
+    while (s.i2s.pcm_produced_halfwords < 1u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    n1g_dev_i2s_write(&s, IIS_FIFO_CFG, 4, IIS_FIFO_TXCLR);
+    while (s.i2s.pcm_produced_halfwords < 2u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    failed = failed ||
+             expect_true(s.i2s.tx_fill == 0u, "FIFO clear mid-frame underflowed the fill count");
+
     /* Rockbox splits a 1024-byte buffer at 44100/64 = 689 bytes. Together the
      * two transfers must deliver each source word exactly once. */
     n1g_dev_i2s_write(&s, IIS_CONFIG, 4, 1u << 31u);

@@ -222,6 +222,7 @@ typedef struct n1g_i2s {
     int16_t tx_fifo[N1G_I2S_TX_DEPTH];
     uint64_t drain_acc; /* microsecond-scaled drain accumulator */
     bool underrun_active;
+    bool frame_valid; /* left half of the current frame came from the FIFO */
     uint64_t tx_halfwords; /* total halfwords accepted (diagnostics) */
     uint64_t tx_drained_halfwords;
     uint64_t tx_overruns;
