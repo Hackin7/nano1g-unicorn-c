@@ -53,9 +53,10 @@ static void mmio_write_cb(uc_engine *uc, uint64_t offset, unsigned size, uint64_
                 size * 8u, pc, (uint32_t)addr, (uint32_t)value);
     }
     n1g_bus_write_core(ctx->s, ctx->core, (uint32_t)addr, size, (uint32_t)value);
-    if (ctx->s->tb_flush_pending) {
+    if (ctx->s->tb_flush_pending || ctx->s->cpu[ctx->core].halted) {
         /* Stop this core at the current instruction so the pending TB flush
-         * can run safely outside of emulation. Unicorn leaves PC at the MMIO
+         * can run safely outside of emulation, or so a sleeping core does not
+         * run on and clear its own CPU_CTL sleep bit. Unicorn leaves PC at the MMIO
          * instruction when uc_emu_stop() is called from the hook, so advance
          * past this store or cache-maintenance writes repeat forever. */
         uint32_t pc = 0;
@@ -2848,6 +2849,24 @@ bool n1g_cpu_apply_memmap(n1g_state_t *s) {
     return true;
 }
 
+static bool run_core(n1g_state_t *s, n1g_core_t core, uint32_t insns) {
+    uint32_t pc = n1g_cpu_pc(s, core);
+    uc_err err = uc_emu_start(s->cpu[core].uc, pc, UINT64_MAX, 0, insns);
+    if (err != UC_ERR_OK) {
+        n1g_log(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
+        return false;
+    }
+    s->cpu[core].guest_insns += insns;
+    s->counters.guest_insns += insns;
+    return true;
+}
+
+/* An idle loop wakes with interrupts masked and unmasks them for only a few
+ * instructions. Interrupts are otherwise delivered between slices, which would
+ * miss that window every time, so look for it in short steps first. */
+#define MASKED_IRQ_STEP_INSNS 4u
+#define MASKED_IRQ_WINDOW_INSNS 64u
+
 bool n1g_cpu_step_slice(n1g_state_t *s, n1g_core_t core, uint32_t max_insns) {
     if (s->tb_flush_pending) {
         s->tb_flush_pending = false;
@@ -2856,15 +2875,20 @@ bool n1g_cpu_step_slice(n1g_state_t *s, n1g_core_t core, uint32_t max_insns) {
     if (s->cpu[core].halted || !s->cpu[core].running) {
         return true;
     }
-    uint32_t pc = n1g_cpu_pc(s, core);
-    uc_err err = uc_emu_start(s->cpu[core].uc, pc, UINT64_MAX, 0, max_insns);
-    if (err != UC_ERR_OK) {
-        n1g_log(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
-        return false;
+    uint32_t stepped = 0;
+    while (stepped < MASKED_IRQ_WINDOW_INSNS &&
+           max_insns - stepped > MASKED_IRQ_STEP_INSNS &&
+           n1g_dev_intc_pending(s, core)) {
+        if (!run_core(s, core, MASKED_IRQ_STEP_INSNS)) {
+            return false;
+        }
+        stepped += MASKED_IRQ_STEP_INSNS;
+        if (s->cpu[core].halted || s->tb_flush_pending) {
+            return true;
+        }
+        n1g_dev_intc_tick(s);
     }
-    s->cpu[core].guest_insns += max_insns;
-    s->counters.guest_insns += max_insns;
-    return true;
+    return run_core(s, core, max_insns - stepped);
 }
 
 void n1g_cpu_raise_fiq(n1g_state_t *s, n1g_core_t core) {

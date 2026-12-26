@@ -144,6 +144,10 @@ void n1g_dev_intc_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32_t
     }
 }
 
+bool n1g_dev_intc_pending(n1g_state_t *s, n1g_core_t core) {
+    return intc_fiq_pending(s, core) || intc_irq_pending(s, core);
+}
+
 void n1g_dev_intc_tick(n1g_state_t *s) {
     if (intc_fiq_pending(s, N1G_CORE_CPU)) {
         s->cpu[N1G_CORE_CPU].halted = false;

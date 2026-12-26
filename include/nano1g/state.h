@@ -523,6 +523,7 @@ typedef struct n1g_state {
     FILE *trace;
     void *mmio_contexts[32];
     size_t mmio_context_count;
+    bool cop_released_by_loader;
     n1g_low0_map_t low0_map;
     bool flash_alias_mapped;
     bool tb_flush_pending;

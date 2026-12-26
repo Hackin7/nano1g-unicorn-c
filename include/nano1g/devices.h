@@ -9,6 +9,7 @@ void n1g_dev_flash_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32_
 uint32_t n1g_dev_intc_read(n1g_state_t *s, uint32_t offset, uint32_t size);
 void n1g_dev_intc_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32_t value);
 void n1g_dev_intc_tick(n1g_state_t *s);
+bool n1g_dev_intc_pending(n1g_state_t *s, n1g_core_t core);
 
 uint32_t n1g_dev_mailbox_read(n1g_state_t *s, n1g_core_t core, uint32_t offset, uint32_t size);
 void n1g_dev_mailbox_write(n1g_state_t *s, n1g_core_t core, uint32_t offset, uint32_t size, uint32_t value);

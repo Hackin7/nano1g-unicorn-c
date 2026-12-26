@@ -117,6 +117,7 @@ static bool load_ipod_firmware(n1g_state_t *s, const uint8_t *fw, size_t fw_size
         s->opts.entry = s->opts.load_addr;
         s->opts.entry_set = true;
     }
+    s->cop_released_by_loader = s->opts.profile == N1G_PROFILE_ROCKBOX;
     n1g_info(s,
              "loaded ipod firmware model=nano file_off=0x8 addr=0x%08x entry=0x%08x len=%zu",
              s->opts.load_addr,

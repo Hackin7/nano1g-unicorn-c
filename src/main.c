@@ -66,6 +66,30 @@ static void host_profile_add(uint64_t *total_ns, uint64_t started_ns) {
     }
 }
 
+typedef struct {
+    uint64_t start_ns;
+    uint64_t start_ticks;
+} n1g_pacer_t;
+
+/* Sleeping guest cores cost almost no host time, so an interactive run would
+ * otherwise race ahead of the wall clock. Sleep off the lead; if the host fell
+ * behind, start again from now instead of fast-forwarding to catch up. */
+static void pace_to_wall_clock(const n1g_state_t *s, n1g_pacer_t *pacer) {
+    uint64_t now_ns = host_profile_now_ns();
+    uint64_t guest_ns = (s->counters.device_ticks - pacer->start_ticks) *
+                        s->opts.rtc_usec_per_tick * 1000ull;
+    uint64_t target_ns = pacer->start_ns + guest_ns;
+    if (pacer->start_ns == 0u || now_ns < pacer->start_ns ||
+        now_ns > target_ns + 50000000ull || target_ns > now_ns + 1000000000ull) {
+        pacer->start_ns = now_ns;
+        pacer->start_ticks = s->counters.device_ticks;
+        return;
+    }
+    if (target_ns > now_ns + 2000000ull) {
+        n1g_web_sleep_ms((uint32_t)((target_ns - now_ns) / 1000000ull));
+    }
+}
+
 static void host_profile_report(n1g_state_t *s, const n1g_host_profile_t *profile) {
     uint64_t finished_ns = host_profile_now_ns();
     uint64_t total_ns = finished_ns >= profile->started_ns
@@ -618,6 +642,7 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
         opts->max_insns = 20000000u;
         opts->slice_insns = 512;
         opts->timer_divider = 1;
+        opts->rtc_usec_per_tick = 8;
     }
 }
 
@@ -893,6 +918,7 @@ run_image:
         restart_preset[0] = '\0';
         n1g_host_profile_t host_profile;
         memset(&host_profile, 0, sizeof(host_profile));
+        n1g_pacer_t pacer = {0};
         if (s.opts.host_profile) {
             host_profile.started_ns = host_profile_now_ns();
         }
@@ -1031,6 +1057,10 @@ run_image:
             }
             if (!s.opts.run_forever) {
                 remaining -= slice;
+            }
+            if (s.opts.web_enabled && s.opts.run_forever &&
+                (s.counters.device_ticks & 0xffu) == 0) {
+                pace_to_wall_clock(&s, &pacer);
             }
             if (s.opts.web_enabled &&
                 (n1g_web_urgent(&web) || (s.counters.device_ticks & 0xffu) == 0)) {
