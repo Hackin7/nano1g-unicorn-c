@@ -54,7 +54,8 @@ void n1g_dev_memcon_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32
          * discard, and the code it covers was written before the loop began,
          * so only the start of a run needs checking. */
         uint32_t step = aligned - s->memcon.last_discard_offset;
-        if (step == 0u || step > 16u) {
+        bool first_line = (aligned & 0x1fffu) == 0u;
+        if (first_line || step == 0u || step > 16u) {
             n1g_cpu_discard_icache(s);
         }
         s->memcon.last_discard_offset = aligned;
