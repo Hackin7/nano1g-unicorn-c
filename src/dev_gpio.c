@@ -141,10 +141,15 @@ void n1g_dev_gpio_tick(n1g_state_t *s) {
         set_frame_sync(s, false);
         return;
     }
-    s->gpio.frame_sync_usec =
-        (s->gpio.frame_sync_usec + s->opts.rtc_usec_per_tick) % N1G_FRAME_SYNC_PERIOD_USEC;
-    set_frame_sync(s, s->gpio.frame_sync_usec >=
-                          N1G_FRAME_SYNC_PERIOD_USEC - N1G_FRAME_SYNC_PULSE_USEC);
+    s->gpio.frame_sync_usec += s->opts.rtc_usec_per_tick;
+    if (s->gpio.frame_sync_usec >= N1G_FRAME_SYNC_PERIOD_USEC) {
+        /* One tick can span a whole pulse, so always produce the edge. */
+        s->gpio.frame_sync_usec %= N1G_FRAME_SYNC_PERIOD_USEC;
+        set_frame_sync(s, false);
+        set_frame_sync(s, true);
+    } else if (s->gpio.frame_sync_usec >= N1G_FRAME_SYNC_PULSE_USEC) {
+        set_frame_sync(s, false);
+    }
 }
 
 bool n1g_dev_gpio_set_hold(n1g_state_t *s, bool engaged) {

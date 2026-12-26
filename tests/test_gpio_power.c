@@ -30,8 +30,8 @@ static int expect_true(bool condition, const char *message) {
     return 0;
 }
 
-static int check_frame_sync(n1g_state_t *s) {
-    s->opts.rtc_usec_per_tick = 8u;
+static int check_frame_sync(n1g_state_t *s, uint32_t usec_per_tick) {
+    s->opts.rtc_usec_per_tick = usec_per_tick;
     for (uint32_t i = 0; i < 5000u; i++) {
         n1g_dev_gpio_tick(s);
     }
@@ -40,7 +40,7 @@ static int check_frame_sync(n1g_state_t *s) {
 
     n1g_dev_gpio_write(s, 0x850u, 2, (GPIOA_FRAME_SYNC << 8u) | 0xffu);
     uint32_t pulses = 0;
-    for (uint32_t i = 0; i < 125000u; i++) { /* one second */
+    for (uint32_t i = 0; i < 1000000u / usec_per_tick; i++) { /* one second */
         n1g_dev_gpio_tick(s);
         if ((s->intc.hi_cpu_status & 1u) != 0u) {
             pulses++;
@@ -113,7 +113,9 @@ int main(void) {
                           "charger GPIO interrupt acknowledgement left IRQ 32 asserted");
 
     memset(&s, 0, sizeof(s));
-    failed |= check_frame_sync(&s);
+    failed |= check_frame_sync(&s, 8u);
+    memset(&s, 0, sizeof(s));
+    failed |= check_frame_sync(&s, 1000u);
 
     if (!failed) {
         puts("gpio power unit ok");
