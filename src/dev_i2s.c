@@ -52,6 +52,9 @@ static void clear_tx_fifo(n1g_state_t *s, bool reset_clock) {
     s->i2s.tx_fill = 0;
     s->i2s.tx_head = 0;
     s->i2s.tx_tail = 0;
+    /* A half-played frame ends in silence instead of taking the next left
+     * sample as its right one. */
+    s->i2s.frame_valid = false;
     if (reset_clock) {
         s->i2s.drain_acc = 0;
         s->i2s.underrun_active = false;
@@ -201,13 +204,18 @@ void n1g_dev_i2s_tick(n1g_state_t *s) {
         uint32_t channel = (uint32_t)(produced & 1u);
         int16_t input = 0;
         int16_t output = 0;
-        if (s->i2s.tx_fill > 0u) {
+        /* Left and right leave the FIFO as a pair, so a refill in the middle of
+         * an underrun frame cannot swap the channels. */
+        if (channel == 0u) {
+            s->i2s.frame_valid = s->i2s.tx_fill >= 2u;
+        }
+        if (s->i2s.frame_valid && s->i2s.tx_fill > 0u) {
+            s->i2s.underrun_active = false;
             input = s->i2s.tx_fifo[s->i2s.tx_head];
             output = codec_output_sample(s, input, channel);
             s->i2s.tx_head = (s->i2s.tx_head + 1u) % N1G_I2S_TX_DEPTH;
             s->i2s.tx_fill--;
             s->i2s.tx_drained_halfwords++;
-            s->i2s.underrun_active = false;
         } else {
             if (!s->i2s.underrun_active) {
                 s->i2s.underruns++;

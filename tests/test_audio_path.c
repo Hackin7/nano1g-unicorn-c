@@ -197,6 +197,66 @@ int main(void) {
              expect_true(s.i2s.pcm_stream_start_halfword >= stream_start,
                          "new PCM stream started before the rate transition");
 
+    /* A refill between the two halves of an underrun frame must not swap
+     * left and right. */
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, 1u << 31u);
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, IIS_TXFIFOEN);
+    while ((s.i2s.pcm_produced_halfwords & 1u) == 0u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    n1g_dev_i2s_write(&s, IISFIFO_WR, 4, 0xf0004000u);
+    while (s.i2s.pcm_produced_halfwords < 4u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    failed = failed ||
+             expect_true(s.i2s.pcm_ring[1] == 0, "underrun split a stereo frame") ||
+             expect_true(s.i2s.pcm_ring[2] > 0 && s.i2s.pcm_ring[3] < 0,
+                         "left and right swapped after an underrun");
+
+    /* Clearing the FIFO between the two halves must not underflow it. */
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, 1u << 31u);
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, IIS_TXFIFOEN);
+    n1g_dev_i2s_write(&s, IISFIFO_WR, 4, 0x40004000u);
+    while (s.i2s.pcm_produced_halfwords < 1u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    n1g_dev_i2s_write(&s, IIS_FIFO_CFG, 4, IIS_FIFO_TXCLR);
+    while (s.i2s.pcm_produced_halfwords < 2u) {
+        n1g_dev_i2s_tick(&s);
+    }
+    failed = failed ||
+             expect_true(s.i2s.tx_fill == 0u, "FIFO clear mid-frame underflowed the fill count");
+
+    /* Rockbox splits a 1024-byte buffer at 44100/64 = 689 bytes. Together the
+     * two transfers must deliver each source word exactly once. */
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, 1u << 31u);
+    n1g_dev_i2s_write(&s, IIS_CONFIG, 4, IIS_TXFIFOEN);
+    for (uint32_t i = 0; i < 256u; i++) {
+        (void)n1g_ram_write(&s, src + i * 4u, 4, (i << 16u) | i);
+    }
+    const uint32_t chunks[2][2] = {{0u, 689u}, {689u, 335u}};
+    uint32_t next_sample = 0;
+    for (uint32_t c = 0; c < 2u; c++) {
+        n1g_dev_dma_write(&s, DMA_CH_BASE + 0x10u, 4, src + chunks[c][0]);
+        n1g_dev_dma_write(&s, DMA_CH_BASE + 0x00u, 4,
+                          RB_CMD_START | RB_CMD_INTR | RB_CMD_REQ_IIS |
+                          RB_CMD_WAIT_REQ | RB_CMD_SINGLE | RB_CMD_RAM_TO_PER |
+                          (chunks[c][1] - 4u));
+        for (uint32_t i = 0; i < 100000u &&
+             (s.dma.ch[0].active || s.i2s.tx_fill > 0u); i++) {
+            while (s.i2s.tx_fill > 0u) {
+                failed = failed || expect_true(
+                    s.i2s.tx_fifo[s.i2s.tx_head] == (int16_t)(next_sample / 2u),
+                    "unaligned DMA split corrupted the sample order");
+                next_sample++;
+                s.i2s.tx_head = (s.i2s.tx_head + 1u) % N1G_I2S_TX_DEPTH;
+                s.i2s.tx_fill--;
+            }
+            n1g_dev_dma_tick(&s);
+        }
+    }
+    failed = failed || expect_true(next_sample == 512u, "unaligned DMA split lost samples");
+
     n1g_ram_destroy(&s);
     return failed ? 1 : 0;
 }

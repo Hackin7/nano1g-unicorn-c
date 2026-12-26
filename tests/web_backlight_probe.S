@@ -12,12 +12,20 @@ fill_loop:
     subs r2, r2, #1
     bne fill_loop
 
+    /* Open an LCD2 block so the engine gets its peripheral request. */
+    ldr r0, =0x70008a24
+    ldr r1, =0xc00100ff
+    str r1, [r0]
+    ldr r0, =0x70008a20
+    ldr r1, =0x34000000
+    str r1, [r0]
+
     ldr r0, =0x6000b000
     ldr r1, =0x40000200
     str r1, [r0, #0x10]
     ldr r1, =0x70008b00
     str r1, [r0, #0x18]
-    ldr r1, =0x010000fc
+    ldr r1, =0x850000fc
     str r1, [r0]
 
     ldr r7, =0x7000a000

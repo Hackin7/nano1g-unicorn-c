@@ -310,6 +310,7 @@ void n1g_bus_write(n1g_state_t *s, uint32_t addr, uint32_t size, uint32_t value)
 void n1g_bus_tick(n1g_state_t *s) {
     s->counters.device_ticks++;
     n1g_dev_opto_tick(s);
+    n1g_dev_gpio_tick(s);
     n1g_dev_timer_tick(s);
     n1g_dev_i2c_tick(s);
     n1g_dev_i2s_tick(s);
@@ -324,7 +325,8 @@ static bool idle_devices_quiescent(const n1g_state_t *s) {
     if ((s->timer.cfg[0] & 0x80000000u) != 0u ||
         (s->timer.cfg[1] & 0x80000000u) != 0u ||
         s->cpucon.wait_ticks[0] != 0u || s->cpucon.wait_ticks[1] != 0u ||
-        s->i2s.config != 0u || s->opto.pending_release_bits != 0u ||
+        s->i2s.config != 0u || n1g_dev_gpio_frame_sync_enabled(s) ||
+        s->opto.pending_release_bits != 0u ||
         s->opto.queue_len != 0u || s->i2c.pcf_wake_requests != 0u) {
         return false;
     }
@@ -339,7 +341,12 @@ static bool idle_devices_quiescent(const n1g_state_t *s) {
         return false;
     }
     for (uint32_t channel = 0; channel < 4u; channel++) {
-        if (s->dma.lcd_request_armed[channel] || s->dma.ch[channel].active) {
+        if (s->dma.ch[channel].active) {
+            return false;
+        }
+    }
+    for (uint32_t channel = 0; channel < 2u; channel++) {
+        if (s->dma.secondary_ch[channel].active) {
             return false;
         }
     }

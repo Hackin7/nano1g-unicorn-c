@@ -1,6 +1,7 @@
 #ifndef NANO1G_STATE_H
 #define NANO1G_STATE_H
 
+#include "nano1g/code_watch.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -60,6 +61,7 @@ typedef struct n1g_opts {
     uint32_t dump_addr;
     uint32_t dump_count;
     uint16_t web_port;
+    const char *web_bind;
     bool entry_set;
     bool dump_set;
     bool firmware_from_disk;
@@ -176,6 +178,7 @@ typedef struct n1g_evp {
 
 typedef struct n1g_memcon {
     uint32_t regs[0x10000 / 4];
+    uint32_t last_discard_offset;
 } n1g_memcon_t;
 
 typedef struct n1g_sysregs {
@@ -183,25 +186,32 @@ typedef struct n1g_sysregs {
     uint32_t periph_70003800[N1G_SYSREG_70003800_SIZE / 4];
 } n1g_sysregs_t;
 
+typedef struct n1g_dma_channel {
+    uint32_t cur_addr;
+    uint32_t bytes_left;
+    uint32_t programmed_bytes;
+    uint32_t burst_bytes;
+    uint32_t lcd_block_pixels;
+    uint64_t mismatch_block;
+    bool active;
+    bool eoc;
+    uint64_t starts;
+    uint64_t completions;
+    uint64_t bytes_pushed;
+} n1g_dma_channel_t;
+
 typedef struct n1g_dma {
     uint32_t regs[0x2000 / 4];
     uint32_t secondary_regs[0x2000 / 4];
-    bool lcd_request_armed[4];
     uint64_t lcd_transfers[4];
     uint64_t lcd_geometry_accepts;
     uint64_t lcd_geometry_mismatches;
     uint64_t lcd_descriptor_pixels;
     uint64_t lcd_block_pixels;
-    uint64_t lcd_mismatch_block_start[4];
-    /* Rockbox-style peripheral-paced channel engine (RAM -> IIS FIFO). */
-    struct {
-        uint32_t cur_addr;
-        uint32_t bytes_left;
-        bool active;
-        uint64_t starts;
-        uint64_t completions;
-        uint64_t bytes_pushed;
-    } ch[4];
+    /* APB DMA at 0x6000a000: four channels, completion IRQ 26. */
+    n1g_dma_channel_t ch[4];
+    /* AHB DMA at 0x60008000: two channels, polled completion. */
+    n1g_dma_channel_t secondary_ch[2];
 } n1g_dma_t;
 
 typedef struct n1g_i2s {
@@ -214,6 +224,7 @@ typedef struct n1g_i2s {
     int16_t tx_fifo[N1G_I2S_TX_DEPTH];
     uint64_t drain_acc; /* microsecond-scaled drain accumulator */
     bool underrun_active;
+    bool frame_valid; /* left half of the current frame came from the FIFO */
     uint64_t tx_halfwords; /* total halfwords accepted (diagnostics) */
     uint64_t tx_drained_halfwords;
     uint64_t tx_overruns;
@@ -243,6 +254,8 @@ typedef struct n1g_serial {
 
 typedef struct n1g_gpio {
     uint32_t regs[0xa00 / 4];
+    uint32_t frame_sync_usec; /* position within the current LCD frame */
+    bool frame_sync_low;
 } n1g_gpio_t;
 
 typedef struct n1g_pcf_backup {
@@ -289,6 +302,7 @@ typedef struct n1g_i2c {
     uint64_t pcf_wake_requests;
     uint64_t pcf_standby_deadline;
     uint64_t pcf_adc_deadline;
+    uint64_t pcf_adc_start_mmio;
     uint64_t pcf_adc_conversions;
     uint64_t pcf_low_battery_deadline;
     uint64_t pcf_low_battery_standby_deadline;
@@ -514,9 +528,14 @@ typedef struct n1g_state {
     FILE *trace;
     void *mmio_contexts[32];
     size_t mmio_context_count;
+    uint32_t open_bus_pages;
+    bool cop_released_by_loader;
     n1g_low0_map_t low0_map;
     bool flash_alias_mapped;
     bool tb_flush_pending;
+    n1g_code_watch_t sdram_code;
+    n1g_code_watch_t fastram_code;
+    bool flash_code_stale;
     n1g_input_script_t input_script_state;
 } n1g_state_t;
 

@@ -1,3 +1,17 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include "nano1g/disk_ata.h"
 
 #include "nano1g/firmware.h"
@@ -222,17 +236,44 @@ bool n1g_disk_load(n1g_state_t *s, const char *path) {
     return true;
 }
 
+/* Refuses to reuse an existing file, and is never more readable than target. */
+static FILE *create_beside(const char *target, char *part, size_t cap) {
+#ifdef _WIN32
+    int len = snprintf(part, cap, "%s.part.%d", target, _getpid());
+    if (len < 0 || (size_t)len >= cap) return NULL;
+    int fd = _open(part, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    return fd < 0 ? NULL : _fdopen(fd, "wb");
+#else
+    struct stat st;
+    mode_t mode = stat(target, &st) == 0 ? (st.st_mode & 0777) : 0666;
+    int len = snprintf(part, cap, "%s.part.%ld", target, (long)getpid());
+    if (len < 0 || (size_t)len >= cap) return NULL;
+    int fd = open(part, O_CREAT | O_EXCL | O_WRONLY, mode);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+#endif
+}
+
 bool n1g_disk_save(n1g_state_t *s, const char *path) {
     if (!path || !s->disk.data || s->disk.size == 0) {
         return false;
     }
-    FILE *f = fopen(path, "wb");
+    /* Write beside the target so an interrupted save keeps the last good disk. */
+    char part[4096];
+    FILE *f = create_beside(path, part, sizeof(part));
     if (!f) {
         return false;
     }
     bool ok = fwrite(s->disk.data, 1, s->disk.size, f) == s->disk.size;
     if (fclose(f) != 0) {
         ok = false;
+    }
+#ifdef _WIN32
+    ok = ok && MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING);
+#else
+    ok = ok && rename(part, path) == 0;
+#endif
+    if (!ok) {
+        remove(part);
     }
     if (ok) {
         n1g_info(s, "saved disk %s size=%zu", path, s->disk.size);

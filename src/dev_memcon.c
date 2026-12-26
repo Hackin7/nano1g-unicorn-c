@@ -48,27 +48,18 @@ void n1g_dev_memcon_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32
      * CACHE_OPERATION (0xf044) invalidate ops and direct cache status-line
      * writes (CACHE_STATUS_BASE_CPU/COP at 0x4000/0x6000) discard the
      * icache, so stale Unicorn translation blocks must be dropped or the
-     * guest keeps executing old code after loading a codec/plugin over it.
-     * Debounced to one flush per device tick - the status-line discard loop
-     * writes 512 words back to back. */
-    bool icache_discard =
-        (aligned >= 0x4000u && aligned < 0x8000u) ||
-        (aligned == 0xf044u && (value & 0x4u) != 0);
-    if (icache_discard) {
-        /* Flushing Unicorn TBs from inside an executing MMIO hook frees the
-         * block being executed, so defer: the mmio callback stops emulation
-         * and the main loop flushes between slices.
-         *
-         * Debounce to one flush per discard burst: the guest invalidate loop
-         * writes 512 status words for one logical icache discard, and the
-         * code bytes it covers were already written before the loop began,
-         * so the first flush of a burst is sufficient. */
-        static uint64_t last_flush_request_tick = ~0ull;
-        if (!s->tb_flush_pending &&
-            (last_flush_request_tick == ~0ull ||
-             s->counters.device_ticks - last_flush_request_tick >= 16u)) {
-            s->tb_flush_pending = true;
+     * guest keeps executing old code after loading a codec/plugin over it. */
+    if (aligned >= 0x4000u && aligned < 0x8000u) {
+        /* The discard loop writes every status line in order for one logical
+         * discard, and the code it covers was written before the loop began,
+         * so only the start of a run needs checking. */
+        uint32_t step = aligned - s->memcon.last_discard_offset;
+        bool first_line = (aligned & 0x1fffu) == 0u;
+        if (first_line || step == 0u || step > 16u) {
+            n1g_cpu_discard_icache(s);
         }
-        last_flush_request_tick = s->counters.device_ticks;
+        s->memcon.last_discard_offset = aligned;
+    } else if (aligned == 0xf044u && (value & 0x4u) != 0u) {
+        n1g_cpu_discard_icache(s);
     }
 }

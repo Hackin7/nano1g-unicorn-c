@@ -22,6 +22,13 @@ static const int arm_regs[16] = {
     UC_ARM_REG_R12, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
 };
 
+static void hook_flash_write(uc_engine *uc,
+                             uc_mem_type type,
+                             uint64_t address,
+                             int size,
+                             int64_t value,
+                             void *user_data);
+
 static uint64_t mmio_read_cb(uc_engine *uc, uint64_t offset, unsigned size, void *user_data) {
     mmio_ctx_t *ctx = (mmio_ctx_t *)user_data;
     ctx->s->counters.mmio_callbacks++;
@@ -46,9 +53,10 @@ static void mmio_write_cb(uc_engine *uc, uint64_t offset, unsigned size, uint64_
                 size * 8u, pc, (uint32_t)addr, (uint32_t)value);
     }
     n1g_bus_write_core(ctx->s, ctx->core, (uint32_t)addr, size, (uint32_t)value);
-    if (ctx->s->tb_flush_pending) {
+    if (ctx->s->tb_flush_pending || ctx->s->cpu[ctx->core].halted) {
         /* Stop this core at the current instruction so the pending TB flush
-         * can run safely outside of emulation. Unicorn leaves PC at the MMIO
+         * can run safely outside of emulation, or so a sleeping core does not
+         * run on and clear its own CPU_CTL sleep bit. Unicorn leaves PC at the MMIO
          * instruction when uc_emu_stop() is called from the hook, so advance
          * past this store or cache-maintenance writes repeat forever. */
         uint32_t pc = 0;
@@ -1885,6 +1893,34 @@ static void hook_apple_key_gate_write(uc_engine *uc,
     }
 }
 
+#define OPEN_BUS_PAGE 0x1000u
+#define OPEN_BUS_PAGES_MAX 256u
+
+static uint64_t open_bus_read(uc_engine *uc, uint64_t offset, unsigned size, void *user_data) {
+    (void)uc; (void)offset; (void)size; (void)user_data;
+    return 0;
+}
+
+static void open_bus_write(uc_engine *uc, uint64_t offset, unsigned size, uint64_t value, void *user_data) {
+    (void)uc; (void)offset; (void)size; (void)value; (void)user_data;
+}
+
+/* Apple's firmware reads a wild address through a null pointer when Notes opens,
+ * so an address nothing answers cannot be fatal on the real bus. */
+static bool map_open_bus(n1g_state_t *s, uc_engine *uc, uint64_t address, int size) {
+    uint64_t first = address & ~(uint64_t)(OPEN_BUS_PAGE - 1u);
+    uint64_t last = (address + (uint64_t)(size > 0 ? size : 1) - 1u) & ~(uint64_t)(OPEN_BUS_PAGE - 1u);
+    bool mapped = false;
+    for (uint64_t page = first; page <= last && page <= UINT32_MAX; page += OPEN_BUS_PAGE) {
+        if (s->open_bus_pages >= OPEN_BUS_PAGES_MAX) return false;
+        if (uc_mmio_map(uc, page, OPEN_BUS_PAGE, open_bus_read, NULL, open_bus_write, NULL) == UC_ERR_OK) {
+            s->open_bus_pages++;
+            mapped = true;
+        }
+    }
+    return mapped;
+}
+
 static bool hook_mem_invalid(uc_engine *uc,
                              uc_mem_type type,
                              uint64_t address,
@@ -1892,6 +1928,25 @@ static bool hook_mem_invalid(uc_engine *uc,
                              int64_t value,
                              void *user_data) {
     n1g_state_t *s = (n1g_state_t *)user_data;
+    if (type == UC_MEM_WRITE_PROT) {
+        uint32_t addr = (uint32_t)address;
+        bool alias = s->flash_alias_mapped &&
+                     addr >= N1G_FLASH_ALIAS_BASE &&
+                     addr < N1G_FLASH_ALIAS_BASE + N1G_FLASH_SIZE;
+        bool low = s->low0_map == N1G_LOW0_FLASH && addr < N1G_FLASH_SIZE;
+        if (alias || low) {
+            hook_flash_write(uc, type, address, size, value, s);
+            return true;
+        }
+    }
+    if ((type == UC_MEM_READ_UNMAPPED || type == UC_MEM_WRITE_UNMAPPED) &&
+        map_open_bus(s, uc, address, size)) {
+        uint32_t from = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &from);
+        n1g_info(s, "open bus %s pc=0x%08x addr=0x%08llx",
+                 type == UC_MEM_READ_UNMAPPED ? "read" : "write", from, (unsigned long long)address);
+        return true;
+    }
     uint32_t pc = 0;
     uint32_t cpsr = 0;
     uint32_t regs[10] = {0};
@@ -1907,8 +1962,8 @@ static bool hook_mem_invalid(uc_engine *uc,
     uc_reg_read(uc, UC_ARM_REG_R7, &regs[7]);
     uc_reg_read(uc, UC_ARM_REG_SP, &regs[8]);
     uc_reg_read(uc, UC_ARM_REG_LR, &regs[9]);
-    n1g_log(s,
-            "invalid memory type=%d pc=0x%08x addr=0x%08llx size=%d value=0x%08llx r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x sp=0x%08x lr=0x%08x",
+    n1g_info(s,
+             "invalid memory type=%d pc=0x%08x addr=0x%08llx size=%d value=0x%08llx r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x sp=0x%08x lr=0x%08x",
             (int)type,
             pc,
             (unsigned long long)address,
@@ -2272,14 +2327,12 @@ static void hook_flash_write(uc_engine *uc,
     }
 
     n1g_dev_flash_write(s, (uint32_t)offset, (uint32_t)size, (uint32_t)value);
-
-    /* Keep fallback Unicorn maps coherent; map_ptr users see s->flash.bytes. */
-    if (s->low0_map == N1G_LOW0_FLASH) {
-        (void)uc_mem_write(uc, N1G_FLASH_BASE, s->flash.bytes, 0x100u);
-    }
-    if (s->flash_alias_mapped) {
-        (void)uc_mem_write(uc, N1G_FLASH_ALIAS_BASE, s->flash.bytes, 0x100u);
-    }
+    s->flash_code_stale = true;
+    /* map_ptr guests read s->flash.bytes directly. Do not uc_mem_write here:
+     * this runs inside the write-protect fault, and a nested mapping write
+     * faults again. The retried store is discarded because the page stays
+     * read-only. */
+    (void)uc;
 }
 
 static bool map_ram_one(n1g_state_t *s,
@@ -2306,10 +2359,15 @@ static bool map_ram_one(n1g_state_t *s,
 }
 
 static bool map_flash_one_at(n1g_state_t *s, uc_engine *uc, uint64_t addr, const char *name) {
+    /* Read/execute only. A UC_HOOK_MEM_WRITE on this window forces every
+     * store in the guest, including ordinary RAM, through Unicorn's slow
+     * helper. Writes fault instead and the invalid-memory hook runs the
+     * NOR command model; the raw store is discarded. */
+    const uint32_t prot = UC_PROT_READ | UC_PROT_EXEC;
     uc_err err = uc_mem_map_ptr(uc,
                                 addr,
                                 N1G_FLASH_SIZE,
-                                UC_PROT_ALL,
+                                prot,
                                 s->flash.bytes);
     if (err == UC_ERR_OK) {
         n1g_log(s, "flash map ptr %s addr=0x%08llx size=0x%x",
@@ -2322,7 +2380,7 @@ static bool map_flash_one_at(n1g_state_t *s, uc_engine *uc, uint64_t addr, const
             (unsigned long long)addr,
             N1G_FLASH_SIZE,
             uc_strerror(err));
-    err = uc_mem_map(uc, addr, N1G_FLASH_SIZE, UC_PROT_ALL);
+    err = uc_mem_map(uc, addr, N1G_FLASH_SIZE, prot);
     if (err != UC_ERR_OK) {
         n1g_log(s, "flash map fallback failed %s addr=0x%08llx size=0x%x: %s",
                 name,
@@ -2638,7 +2696,26 @@ static bool add_apple_verbose_hooks(n1g_state_t *s, uc_engine *uc) {
            add_code_hook(s, uc, 0x10001afcu, 0x10001b00u);
 }
 
+static void hook_watch_code(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    n1g_state_t *s = (n1g_state_t *)user_data;
+    uint32_t addr = (uint32_t)address;
+    (void)uc;
+    if (addr >= N1G_FASTRAM_BASE && addr < N1G_FASTRAM_BASE + N1G_FASTRAM_SIZE) {
+        n1g_code_watch_block(&s->fastram_code, addr - N1G_FASTRAM_BASE, size);
+    } else if ((addr >= N1G_SDRAM_ALIAS_BASE && addr <= N1G_SDRAM_ALIAS_END) ||
+               (addr >= N1G_SDRAM_BASE && addr <= N1G_SDRAM_MIRROR_END) ||
+               (addr >= N1G_SDRAM_SIZE && addr < 4u * N1G_SDRAM_SIZE) ||
+               (addr < N1G_SDRAM_SIZE && s->low0_map == N1G_LOW0_RAM)) {
+        n1g_code_watch_block(&s->sdram_code, addr % N1G_SDRAM_SIZE, size);
+    }
+}
+
 bool n1g_cpu_init(n1g_state_t *s) {
+    if (!n1g_code_watch_init(&s->sdram_code, s->ram.sdram, N1G_SDRAM_SIZE) ||
+        !n1g_code_watch_init(&s->fastram_code, s->ram.fastram, N1G_FASTRAM_SIZE)) {
+        n1g_info(s, "code watch allocation failed");
+        return false;
+    }
     for (int i = 0; i < N1G_CORE_COUNT; i++) {
         uc_err err = uc_open(UC_ARCH_ARM, UC_MODE_ARM | UC_MODE_LITTLE_ENDIAN, &s->cpu[i].uc);
         if (err != UC_ERR_OK) {
@@ -2657,28 +2734,15 @@ bool n1g_cpu_init(n1g_state_t *s) {
         }
         s->cpu[i].running = true;
         s->cpu[i].halted = false;
+        if (!s->opts.virtual_memmap &&
+            !add_hook_checked(s, s->cpu[i].uc, UC_HOOK_BLOCK, (void *)hook_watch_code, 1, 0)) {
+            return false;
+        }
         if (s->opts.trace_pc &&
             !add_hook_checked(s, s->cpu[i].uc, UC_HOOK_BLOCK, (void *)hook_block, 1, 0)) {
             return false;
         }
         if (!add_hook_checked(s, s->cpu[i].uc, UC_HOOK_INTR, (void *)hook_intr, 1, 0)) {
-            return false;
-        }
-        if ((s->opts.boot_mode == N1G_BOOT_FLASH || s->opts.map_flash_zero || s->opts.virtual_memmap) &&
-            !add_hook_checked(s,
-                              s->cpu[i].uc,
-                              UC_HOOK_MEM_WRITE,
-                              (void *)hook_flash_write,
-                              N1G_FLASH_BASE,
-                              N1G_FLASH_BASE + N1G_FLASH_SIZE - 1u)) {
-            return false;
-        }
-        if (!add_hook_checked(s,
-                              s->cpu[i].uc,
-                              UC_HOOK_MEM_WRITE,
-                              (void *)hook_flash_write,
-                              N1G_FLASH_ALIAS_BASE,
-                              N1G_FLASH_ALIAS_BASE + N1G_FLASH_SIZE - 1u)) {
             return false;
         }
         if (s->opts.probe_pc_count > 0 && !add_probe_pc_hooks(s, s->cpu[i].uc)) {
@@ -2732,6 +2796,8 @@ void n1g_cpu_destroy(n1g_state_t *s) {
         s->mmio_contexts[i] = NULL;
     }
     s->mmio_context_count = 0;
+    n1g_code_watch_destroy(&s->sdram_code);
+    n1g_code_watch_destroy(&s->fastram_code);
 }
 
 bool n1g_cpu_map_memory(n1g_state_t *s) {
@@ -2845,6 +2911,24 @@ bool n1g_cpu_apply_memmap(n1g_state_t *s) {
     return true;
 }
 
+static bool run_core(n1g_state_t *s, n1g_core_t core, uint32_t insns) {
+    uint32_t pc = n1g_cpu_pc(s, core);
+    uc_err err = uc_emu_start(s->cpu[core].uc, pc, UINT64_MAX, 0, insns);
+    if (err != UC_ERR_OK) {
+        n1g_info(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
+        return false;
+    }
+    s->cpu[core].guest_insns += insns;
+    s->counters.guest_insns += insns;
+    return true;
+}
+
+/* An idle loop wakes with interrupts masked and unmasks them for only a few
+ * instructions. Interrupts are otherwise delivered between slices, which would
+ * miss that window every time, so look for it in short steps first. */
+#define MASKED_IRQ_STEP_INSNS 4u
+#define MASKED_IRQ_WINDOW_INSNS 64u
+
 bool n1g_cpu_step_slice(n1g_state_t *s, n1g_core_t core, uint32_t max_insns) {
     if (s->tb_flush_pending) {
         s->tb_flush_pending = false;
@@ -2853,15 +2937,20 @@ bool n1g_cpu_step_slice(n1g_state_t *s, n1g_core_t core, uint32_t max_insns) {
     if (s->cpu[core].halted || !s->cpu[core].running) {
         return true;
     }
-    uint32_t pc = n1g_cpu_pc(s, core);
-    uc_err err = uc_emu_start(s->cpu[core].uc, pc, UINT64_MAX, 0, max_insns);
-    if (err != UC_ERR_OK) {
-        n1g_log(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
-        return false;
+    uint32_t stepped = 0;
+    while (stepped < MASKED_IRQ_WINDOW_INSNS &&
+           max_insns - stepped > MASKED_IRQ_STEP_INSNS &&
+           n1g_dev_intc_pending(s, core)) {
+        if (!run_core(s, core, MASKED_IRQ_STEP_INSNS)) {
+            return false;
+        }
+        stepped += MASKED_IRQ_STEP_INSNS;
+        if (s->cpu[core].halted || s->tb_flush_pending) {
+            return true;
+        }
+        n1g_dev_intc_tick(s);
     }
-    s->cpu[core].guest_insns += max_insns;
-    s->counters.guest_insns += max_insns;
-    return true;
+    return run_core(s, core, max_insns - stepped);
 }
 
 void n1g_cpu_raise_fiq(n1g_state_t *s, n1g_core_t core) {
@@ -2909,7 +2998,30 @@ void n1g_cpu_raise_irq(n1g_state_t *s, n1g_core_t core) {
     uc_emu_stop(s->cpu[core].uc);
 }
 
+void n1g_cpu_discard_icache(n1g_state_t *s) {
+    /* Flushing Unicorn TBs from inside an executing MMIO hook frees the block
+     * being executed, so defer: the mmio callback stops emulation and the main
+     * loop flushes between slices. */
+    if (s->opts.virtual_memmap || s->flash_code_stale ||
+        n1g_code_watch_changed(&s->sdram_code) ||
+        n1g_code_watch_changed(&s->fastram_code)) {
+        s->tb_flush_pending = true;
+    }
+}
+
+/* Fast RAM is uncached, so firmware loads new code there without a cache
+ * command, and the other core may be the one that runs it. Each Unicorn
+ * instance only notices its own writes. */
+void n1g_cpu_sync_fastram_code(n1g_state_t *s) {
+    if (n1g_code_watch_changed(&s->fastram_code)) {
+        s->tb_flush_pending = true;
+    }
+}
+
 void n1g_cpu_flush_tb(n1g_state_t *s) {
+    n1g_code_watch_reset(&s->sdram_code);
+    n1g_code_watch_reset(&s->fastram_code);
+    s->flash_code_stale = false;
 #if defined(uc_ctl_flush_tb)
     for (int i = 0; i < N1G_CORE_COUNT; i++) {
         if (s->cpu[i].uc) {

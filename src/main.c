@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "nano1g/cpu_unicorn.h"
 #include "nano1g/bus.h"
 #include "nano1g/devices.h"
@@ -15,6 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -22,6 +29,7 @@
 #endif
 
 static volatile sig_atomic_t stop_requested;
+static volatile sig_atomic_t pause_requested;
 
 typedef struct n1g_host_profile {
     uint64_t started_ns;
@@ -52,7 +60,7 @@ static uint64_t host_profile_now_ns(void) {
            remainder * 1000000000ull / (uint64_t)frequency.QuadPart;
 #else
     struct timespec ts;
-    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) {
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
@@ -63,6 +71,30 @@ static void host_profile_add(uint64_t *total_ns, uint64_t started_ns) {
     uint64_t finished_ns = host_profile_now_ns();
     if (finished_ns >= started_ns) {
         *total_ns += finished_ns - started_ns;
+    }
+}
+
+typedef struct {
+    uint64_t start_ns;
+    uint64_t start_ticks;
+} n1g_pacer_t;
+
+/* Sleeping guest cores cost almost no host time, so an interactive run would
+ * otherwise race ahead of the wall clock. Sleep off the lead; if the host fell
+ * behind, start again from now instead of fast-forwarding to catch up. */
+static void pace_to_wall_clock(const n1g_state_t *s, n1g_pacer_t *pacer) {
+    uint64_t now_ns = host_profile_now_ns();
+    uint64_t guest_ns = (s->counters.device_ticks - pacer->start_ticks) *
+                        s->opts.rtc_usec_per_tick * 1000ull;
+    uint64_t target_ns = pacer->start_ns + guest_ns;
+    if (pacer->start_ns == 0u || now_ns < pacer->start_ns ||
+        now_ns > target_ns + 50000000ull || target_ns > now_ns + 1000000000ull) {
+        pacer->start_ns = now_ns;
+        pacer->start_ticks = s->counters.device_ticks;
+        return;
+    }
+    if (target_ns > now_ns + 2000000ull) {
+        n1g_web_sleep_ms((uint32_t)((target_ns - now_ns) / 1000000ull));
     }
 }
 
@@ -101,6 +133,12 @@ static void handle_stop_signal(int sig) {
     stop_requested = 1;
 }
 
+#ifdef SIGTSTP
+static void handle_pause_signal(int sig) {
+    pause_requested = sig == SIGTSTP;
+}
+#endif
+
 static const char apple_stage0_label[] = "Apple stage0 canary";
 static const char apple_direct_label[] = "Apple OS direct diagnostic";
 static const char apple_flash_label[] = "Apple official boot";
@@ -114,11 +152,37 @@ static const char apple_disk[] = "../artifacts/images/ipodhd-apple-nano-sysinfo-
 static const char ipodlinux_fw[] = "../artifacts/ipodlinux/kernel.bin";
 static const char ipodlinux_disk[] = "../artifacts/ipodlinux/userland.img";
 static const char rockbox_fw[] = "../artifacts/firmware/rockbox.ipod";
+static const char rockbox_fw_fetched[] = "fixtures/rockbox/firmware/rockbox.ipod";
 static const char rockbox_disk[] = "tmp/ipodhd-rockbox-nano-content-gpt.img";
+static const char rockbox_disk_fetched[] = "fixtures/rockbox/images/ipodhd-rockbox-nano-gpt.img";
+
+static bool file_readable(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return false;
+    }
+    fclose(file);
+    return true;
+}
+
+/* An explicit environment variable always wins. Otherwise prefer the historical
+ * path when that file exists, then an alternate (the fetched Rockbox tree). */
+static const char *resolve_path(const char *env_name, const char *primary, const char *alternate) {
+    const char *env = env_name ? getenv(env_name) : NULL;
+    if (env && env[0]) {
+        return env;
+    }
+    if (primary && file_readable(primary)) {
+        return primary;
+    }
+    if (alternate && file_readable(alternate)) {
+        return alternate;
+    }
+    return primary;
+}
 
 static const char *apple_flash_rom_path(void) {
-    const char *env = getenv("NANO1G_APPLE_BOOTROM");
-    return (env && env[0]) ? env : apple_default_flash_rom;
+    return resolve_path("NANO1G_APPLE_BOOTROM", apple_default_flash_rom, NULL);
 }
 
 static void apply_run_preset(n1g_opts_t *opts, const char *preset);
@@ -132,7 +196,7 @@ static void usage(void) {
     puts("       [--dump32 ADDR] [--dump-count N]");
     puts("       [--boot-mode direct|flash] [--firmware-from-disk] [--map-flash-zero] [--virtual-memmap] [--ram-fill-zero] [--input SCRIPT]");
     puts("       [--battery-percent N] [--main-charger] [--usb-charger] [--hold-switch]");
-    puts("       [--web PORT] [--web-no-hold] [--run-forever] [--no-idle-fast-forward]");
+    puts("       [--web PORT] [--web-bind ADDR] [--web-no-hold] [--run-forever] [--no-idle-fast-forward]");
     puts("       [--trace-pc] [--trace-mmio] [--apple-diagnostics] [--host-profile] [--verbose]");
 }
 
@@ -264,6 +328,32 @@ static n1g_opts_t parse_args(int argc, char **argv) {
             }
             opts.web_enabled = true;
             opts.web_port = (uint16_t)port;
+        } else if (strcmp(a, "--web-bind") == 0 && i + 1 < argc) {
+            const char *host = argv[++i];
+            unsigned parts = 0;
+            const char *p = host;
+            bool ok = host[0] != '\0';
+            while (ok && *p) {
+                unsigned val = 0;
+                unsigned digits = 0;
+                if (*p < '0' || *p > '9') ok = false;
+                while (ok && *p >= '0' && *p <= '9') {
+                    val = val * 10u + (unsigned)(*p - '0');
+                    digits++;
+                    if (val > 255u || digits > 3u) ok = false;
+                    p++;
+                }
+                parts++;
+                if (*p == '.') {
+                    if (parts >= 4u) ok = false;
+                    p++;
+                    if (*p == '\0') ok = false;
+                } else if (*p != '\0') {
+                    ok = false;
+                }
+            }
+            if (!ok || parts != 4u) n1g_die("--web-bind must be an IPv4 address");
+            opts.web_bind = host;
         } else if (strcmp(a, "--web-no-hold") == 0) {
             opts.web_no_hold = true;
         } else if (strcmp(a, "--run-forever") == 0) {
@@ -341,6 +431,11 @@ static bool disk_output_active(const n1g_opts_t *opts) {
     return strcmp(opts->disk_path, opts->disk_seed_path) == 0 ||
            strcmp(opts->disk_path, opts->disk_out_path) == 0;
 }
+
+/* Real cores run in parallel, and firmware on one can rely on the other seeing
+ * a shared-memory change within a few dozen instructions. Apple's cross-core
+ * call queue runs a request twice, then deadlocks, if the caller is late. */
+#define DUAL_CORE_TURN_INSNS 32u
 
 static bool save_disk_output(n1g_state_t *s) {
     if (!disk_output_active(&s->opts)) {
@@ -481,6 +576,7 @@ static n1g_opts_t make_restart_opts(const n1g_state_t *s, const char *preset) {
 static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     const bool web_enabled = opts->web_enabled;
     const uint16_t web_port = opts->web_port;
+    const char *web_bind = opts->web_bind;
     const bool web_no_hold = opts->web_no_hold;
     const char *ppm_path = opts->ppm_path;
     const bool run_forever = opts->run_forever;
@@ -499,6 +595,7 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     opts->dump_count = 1;
     opts->web_enabled = web_enabled;
     opts->web_port = web_port;
+    opts->web_bind = web_bind;
     opts->web_no_hold = web_no_hold;
     opts->run_forever = run_forever;
     opts->idle_fast_forward = idle_fast_forward;
@@ -518,8 +615,8 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     if (strcmp(preset, "apple-native") == 0 || strcmp(preset, "apple-stage0") == 0) {
         opts->run_label = apple_stage0_label;
         opts->profile = N1G_PROFILE_APPLE;
-        opts->firmware_path = apple_stage0_fw;
-        opts->disk_path = apple_disk;
+        opts->firmware_path = resolve_path("NANO1G_APPLE_STAGE0", apple_stage0_fw, NULL);
+        opts->disk_path = resolve_path("NANO1G_APPLE_DISK", apple_disk, NULL);
         opts->max_insns = 175000000u;
         opts->slice_insns = 512;
         opts->timer_divider = 1;
@@ -530,8 +627,8 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     } else if (strcmp(preset, "apple-direct") == 0) {
         opts->run_label = apple_direct_label;
         opts->profile = N1G_PROFILE_APPLE;
-        opts->firmware_path = apple_direct_fw;
-        opts->disk_path = apple_disk;
+        opts->firmware_path = resolve_path("NANO1G_APPLE_FIRMWARE", apple_direct_fw, NULL);
+        opts->disk_path = resolve_path("NANO1G_APPLE_DISK", apple_disk, NULL);
         opts->max_insns = 175000000u;
         opts->slice_insns = 128;
     } else if (strcmp(preset, "apple-official") == 0 || strcmp(preset, "apple-flash") == 0) {
@@ -539,7 +636,7 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
         opts->profile = N1G_PROFILE_APPLE;
         opts->boot_mode = N1G_BOOT_FLASH;
         opts->flash_path = apple_flash_rom_path();
-        opts->disk_path = apple_disk;
+        opts->disk_path = resolve_path("NANO1G_APPLE_DISK", apple_disk, NULL);
         opts->max_insns = 175000000u;
         opts->slice_insns = 512;
         opts->timer_divider = 1;
@@ -548,8 +645,8 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     } else if (strcmp(preset, "ipodlinux") == 0) {
         opts->run_label = ipodlinux_label;
         opts->profile = N1G_PROFILE_ROCKBOX;
-        opts->firmware_path = ipodlinux_fw;
-        opts->disk_path = ipodlinux_disk;
+        opts->firmware_path = resolve_path("NANO1G_IPODLINUX_FIRMWARE", ipodlinux_fw, NULL);
+        opts->disk_path = resolve_path("NANO1G_IPODLINUX_DISK", ipodlinux_disk, NULL);
         opts->max_insns = 20000000u;
         opts->slice_insns = 512;
         opts->timer_divider = 1;
@@ -559,11 +656,12 @@ static void apply_run_preset(n1g_opts_t *opts, const char *preset) {
     } else {
         opts->run_label = rockbox_label;
         opts->profile = N1G_PROFILE_ROCKBOX;
-        opts->firmware_path = rockbox_fw;
-        opts->disk_path = rockbox_disk;
+        opts->firmware_path = resolve_path("NANO1G_ROCKBOX_FIRMWARE", rockbox_fw, rockbox_fw_fetched);
+        opts->disk_path = resolve_path("NANO1G_ROCKBOX_DISK", rockbox_disk, rockbox_disk_fetched);
         opts->max_insns = 20000000u;
         opts->slice_insns = 512;
         opts->timer_divider = 1;
+        opts->rtc_usec_per_tick = 8;
     }
 }
 
@@ -605,6 +703,93 @@ static bool init_state(n1g_state_t *s, n1g_opts_t opts) {
         return false;
     }
     return true;
+}
+
+enum {
+    WEB_RESTART_REJECTED = 0,
+    WEB_RESTART_SWITCHED = 1,
+    WEB_RESTART_STOP = 2
+};
+
+static bool readable_file(const char *path) {
+    if (!path || path[0] == '\0') return false;
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
+static bool restart_images_ready(const n1g_opts_t *opts, char *err, size_t err_len) {
+    if (opts->boot_mode == N1G_BOOT_FLASH) {
+        if (!readable_file(opts->flash_path)) {
+            snprintf(err, err_len, "Firmware image not found%s%s",
+                     opts->flash_path ? ": " : "",
+                     opts->flash_path ? opts->flash_path : "");
+            return false;
+        }
+    } else if (!opts->firmware_from_disk) {
+        if (!readable_file(opts->firmware_path)) {
+            snprintf(err, err_len, "Firmware image not found%s%s",
+                     opts->firmware_path ? ": " : "",
+                     opts->firmware_path ? opts->firmware_path : "");
+            return false;
+        }
+    }
+    bool disk_is_pending_output = opts->disk_out_path && opts->disk_path &&
+                                  strcmp(opts->disk_path, opts->disk_out_path) == 0;
+    if (opts->disk_path && !disk_is_pending_output && !readable_file(opts->disk_path)) {
+        snprintf(err, err_len, "Disk image not found: %s", opts->disk_path);
+        return false;
+    }
+    return true;
+}
+
+static void pause_until_continued(n1g_state_t *s, uint64_t *saved_writes) {
+    if (s->counters.disk_writes != *saved_writes && save_disk_output(s)) {
+        *saved_writes = s->counters.disk_writes;
+    }
+    while (pause_requested && !stop_requested) {
+        n1g_web_sleep_ms(50u);
+    }
+}
+
+static int perform_web_restart(n1g_state_t *s, n1g_web_server_t *web, const char *preset,
+                               bool *state_active, int *exit_code) {
+    char err[192];
+    n1g_opts_t next = make_restart_opts(s, preset);
+    if (!restart_images_ready(&next, err, sizeof(err))) {
+        n1g_web_note_restart_failure(web, err);
+        n1g_info(s, "web restart rejected: %s", err);
+        return WEB_RESTART_REJECTED;
+    }
+    if (!save_disk_output(s) || !save_pcf_state(s)) {
+        n1g_web_note_restart_failure(web, "Could not save disk or PMU state");
+        *exit_code = 1;
+        return WEB_RESTART_STOP;
+    }
+    n1g_opts_t previous = s->opts;
+    if (disk_output_active(&previous)) {
+        previous.disk_path = previous.disk_out_path;
+    }
+    n1g_pcf_backup_t pcf_backup;
+    n1g_dev_i2c_save_pcf(s, &pcf_backup);
+    destroy_state(s);
+    *state_active = false;
+    if (!init_state(s, next)) {
+        n1g_web_note_restart_failure(web, "Restart failed");
+        if (!init_state(s, previous)) {
+            *exit_code = 1;
+            return WEB_RESTART_STOP;
+        }
+        n1g_dev_i2c_restore_pcf(s, &pcf_backup);
+        *state_active = true;
+        n1g_info(s, "web restart failed; restored the previous image");
+        return WEB_RESTART_SWITCHED;
+    }
+    n1g_dev_i2c_restore_pcf(s, &pcf_backup);
+    *state_active = true;
+    n1g_web_clear_restart_error(web);
+    return WEB_RESTART_SWITCHED;
 }
 
 static uint32_t read32_or_zero(n1g_state_t *s, uint32_t addr) {
@@ -736,6 +921,19 @@ int main(int argc, char **argv) {
 #ifdef SIGTERM
     signal(SIGTERM, handle_stop_signal);
 #endif
+#ifdef SIGPIPE
+    /* The log reader may go away first; the final disk save must still run. */
+    if (opts.disk_out_path) signal(SIGPIPE, SIG_IGN);
+#endif
+#ifdef SIGTSTP
+    /* A paused process can be killed without warning, so SIGTSTP saves the
+     * --disk-out image before idling until SIGCONT. On a terminal, Ctrl-Z
+     * keeps its normal meaning. */
+    if (opts.disk_out_path && opts.run_forever && !isatty(STDIN_FILENO) && !isatty(STDERR_FILENO)) {
+        signal(SIGTSTP, handle_pause_signal);
+        signal(SIGCONT, handle_pause_signal);
+    }
+#endif
 
     if (!init_state(&s, opts)) {
         return 1;
@@ -753,15 +951,19 @@ int main(int argc, char **argv) {
     int exit_code = 0;
     bool restart_now = false;
     bool power_wake_restart = false;
+    bool web_restart_applied = false;
     char restart_preset[32] = {0};
 
 run_image:
     do {
         restart_now = false;
         power_wake_restart = false;
+        web_restart_applied = false;
         restart_preset[0] = '\0';
         n1g_host_profile_t host_profile;
         memset(&host_profile, 0, sizeof(host_profile));
+        n1g_pacer_t pacer = {0};
+        uint64_t saved_disk_writes = 0;
         if (s.opts.host_profile) {
             host_profile.started_ns = host_profile_now_ns();
         }
@@ -785,7 +987,11 @@ run_image:
                      s.opts.host_profile ? 1u : 0u);
         }
         uint64_t remaining = s.opts.max_insns;
+        uint32_t last_active_cores = 0u;
         while ((s.opts.run_forever || remaining > 0) && !stop_requested) {
+            if (pause_requested) {
+                pause_until_continued(&s, &saved_disk_writes);
+            }
             uint32_t slice = s.opts.slice_insns;
             if (!s.opts.run_forever && remaining < slice) {
                 slice = (uint32_t)remaining;
@@ -794,6 +1000,7 @@ run_image:
                                          ? n1g_bus_idle_advance_limit(&s)
                                          : 1u;
             if (advance_ticks > 1u) {
+                if (s.opts.web_enabled && n1g_web_urgent(&web)) advance_ticks = 1u;
                 if (s.opts.input_script) {
                     uint64_t input_limit = s.input_script_state.wait_left;
                     if (input_limit == 0u) {
@@ -848,32 +1055,45 @@ run_image:
             } else {
                 s.counters.halted_ticks++;
             }
-            uint64_t part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
-            bool cpu_ok = n1g_cpu_step_slice(&s, N1G_CORE_CPU, slice);
+            uint64_t part_started_ns = 0;
+            bool cores_ok = true;
+            bool cores_shared_slice = cpu_active && cop_active;
+            uint32_t left = slice;
+            while (cores_ok && left > 0u) {
+                bool both = s.cpu[N1G_CORE_CPU].running && !s.cpu[N1G_CORE_CPU].halted &&
+                            s.cpu[N1G_CORE_COP].running && !s.cpu[N1G_CORE_COP].halted;
+                uint32_t turn = both && left > DUAL_CORE_TURN_INSNS ? DUAL_CORE_TURN_INSNS : left;
+                left -= turn;
+                cores_shared_slice |= both;
+                part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
+                cores_ok = n1g_cpu_step_slice(&s, N1G_CORE_CPU, turn);
+                if (s.opts.host_profile) {
+                    host_profile_add(&host_profile.cpu_ns, part_started_ns);
+                    host_profile.cpu_calls++;
+                }
+                if (cores_ok && !s.cpu[N1G_CORE_COP].halted) {
+                    part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
+                    cores_ok = n1g_cpu_step_slice(&s, N1G_CORE_COP, turn);
+                    if (s.opts.host_profile) {
+                        host_profile_add(&host_profile.cop_ns, part_started_ns);
+                        host_profile.cop_calls++;
+                    }
+                }
+            }
             if (cpu_active) {
                 s.counters.cpu_slice_calls++;
             }
-            if (s.opts.host_profile) {
-                host_profile_add(&host_profile.cpu_ns, part_started_ns);
-                host_profile.cpu_calls++;
+            if (cop_active) {
+                s.counters.cop_slice_calls++;
             }
-            if (!cpu_ok) {
+            if (!cores_ok) {
                 break;
             }
-            if (!s.cpu[N1G_CORE_COP].halted) {
-                part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
-                bool cop_ok = n1g_cpu_step_slice(&s, N1G_CORE_COP, slice);
-                if (cop_active) {
-                    s.counters.cop_slice_calls++;
-                }
-                if (s.opts.host_profile) {
-                    host_profile_add(&host_profile.cop_ns, part_started_ns);
-                    host_profile.cop_calls++;
-                }
-                if (!cop_ok) {
-                    break;
-                }
+            uint32_t active_cores = (cpu_active ? 1u : 0u) | (cop_active ? 2u : 0u);
+            if (cores_shared_slice || active_cores != last_active_cores) {
+                n1g_cpu_sync_fastram_code(&s);
             }
+            last_active_cores = active_cores;
             part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
             n1g_bus_tick(&s);
             s.counters.timing_boundaries++;
@@ -900,40 +1120,64 @@ run_image:
             if (!s.opts.run_forever) {
                 remaining -= slice;
             }
-            if (s.opts.web_enabled && (s.counters.device_ticks & 0xffu) == 0) {
+            if (s.opts.web_enabled && s.opts.run_forever &&
+                (s.counters.device_ticks & 0xffu) == 0) {
+                pace_to_wall_clock(&s, &pacer);
+            }
+            if (s.opts.web_enabled &&
+                (n1g_web_urgent(&web) || (s.counters.device_ticks & 0xffu) == 0)) {
                 part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
                 n1g_web_poll(&s, &web, true);
                 if (n1g_web_take_restart(&web, restart_preset, sizeof(restart_preset))) {
-                    restart_now = true;
+                    int restarted = perform_web_restart(&s, &web, restart_preset, &state_active, &exit_code);
                     if (s.opts.host_profile) {
                         host_profile_add(&host_profile.web_ns, part_started_ns);
                         host_profile.web_polls++;
                     }
-                    break;
-                }
-                if (s.opts.host_profile) {
+                    if (restarted == WEB_RESTART_SWITCHED) {
+                        restart_now = true;
+                        web_restart_applied = true;
+                        break;
+                    }
+                    if (restarted == WEB_RESTART_STOP) {
+                        restart_now = false;
+                        break;
+                    }
+                } else if (s.opts.host_profile) {
                     host_profile_add(&host_profile.web_ns, part_started_ns);
                     host_profile.web_polls++;
                 }
             }
         }
+        if (!state_active) break;
         if (s.opts.web_enabled) {
             uint64_t part_started_ns = s.opts.host_profile ? host_profile_now_ns() : 0;
             n1g_web_poll(&s, &web, false);
             if (!restart_now && n1g_web_take_restart(&web, restart_preset, sizeof(restart_preset))) {
-                restart_now = true;
+                int restarted = perform_web_restart(&s, &web, restart_preset, &state_active, &exit_code);
+                if (!state_active) break;
+                if (restarted == WEB_RESTART_SWITCHED) {
+                    restart_now = true;
+                    web_restart_applied = true;
+                } else if (restarted == WEB_RESTART_STOP) {
+                    restart_now = false;
+                }
             }
-            if (s.opts.host_profile) {
+            if (state_active && s.opts.host_profile) {
                 host_profile_add(&host_profile.web_ns, part_started_ns);
                 host_profile.web_polls++;
             }
         }
+        if (!state_active) break;
         if (s.opts.host_profile) {
             host_profile_report(&s, &host_profile);
         }
 
         if (!restart_now) {
             break;
+        }
+        if (web_restart_applied) {
+            continue;
         }
 
         n1g_info(&s, "%s restart requested preset=%s",
@@ -1587,27 +1831,10 @@ run_image:
         while (!stop_requested) {
             n1g_web_poll(&s, &web, false);
             if (n1g_web_take_restart(&web, restart_preset, sizeof(restart_preset))) {
-                n1g_info(&s, "web restart requested preset=%s", restart_preset);
-                if (!save_disk_output(&s)) {
-                    exit_code = 1;
-                    break;
-                }
-                if (!save_pcf_state(&s)) {
-                    exit_code = 1;
-                    break;
-                }
-                n1g_opts_t next = make_restart_opts(&s, restart_preset);
-                n1g_pcf_backup_t pcf_backup;
-                n1g_dev_i2c_save_pcf(&s, &pcf_backup);
-                destroy_state(&s);
-                state_active = false;
-                if (!init_state(&s, next)) {
-                    exit_code = 1;
-                    break;
-                }
-                n1g_dev_i2c_restore_pcf(&s, &pcf_backup);
-                state_active = true;
-                goto run_image;
+                int restarted = perform_web_restart(&s, &web, restart_preset, &state_active, &exit_code);
+                n1g_info(&s, "web restart requested preset=%s result=%d", restart_preset, restarted);
+                if (restarted == WEB_RESTART_SWITCHED) goto run_image;
+                if (restarted == WEB_RESTART_STOP) break;
             }
             n1g_web_sleep_ms(16);
         }

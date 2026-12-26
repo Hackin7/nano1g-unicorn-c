@@ -15,6 +15,12 @@
 #define N1G_GPIOA_INT_EN_OFFSET    0x050u
 #define N1G_GPIOA_INT_LEV_OFFSET   0x060u
 #define N1G_GPIOA_HOLD_BIT         0x20u
+/* LCD frame sync, active low. Apple's LCD task sleeps on this pin's falling
+ * edge and only then starts the armed frame DMA. The refresh rate and pulse
+ * width are estimates for a 60 Hz panel. */
+#define N1G_GPIOA_FRAME_SYNC_BIT   0x01u
+#define N1G_FRAME_SYNC_PERIOD_USEC 16667u
+#define N1G_FRAME_SYNC_PULSE_USEC  500u
 
 static uint32_t mask_for_size(uint32_t size) {
     if (size == 1) return 0xffu;
@@ -65,6 +71,9 @@ static uint32_t gpio_input_value(const n1g_state_t *s, uint32_t aligned) {
         value = s->opts.hold_switch_engaged
                     ? (value & ~N1G_GPIOA_HOLD_BIT)
                     : (value | N1G_GPIOA_HOLD_BIT);
+        if (s->gpio.frame_sync_low) {
+            value &= ~N1G_GPIOA_FRAME_SYNC_BIT;
+        }
     }
     if (aligned == N1G_GPIOL_INPUT_VAL_OFFSET) {
         value = s->opts.main_charger_connected
@@ -108,6 +117,39 @@ static void gpio_latch_input_change(n1g_state_t *s,
     uint32_t level = s->gpio.regs[level_offset / 4u];
     s->gpio.regs[status_offset / 4u] |= changed & ~(input ^ level);
     gpio_irq_sync(s);
+}
+
+bool n1g_dev_gpio_frame_sync_enabled(const n1g_state_t *s) {
+    return (s->gpio.regs[N1G_GPIOA_INT_EN_OFFSET / 4u] & N1G_GPIOA_FRAME_SYNC_BIT) != 0u;
+}
+
+static void set_frame_sync(n1g_state_t *s, bool low) {
+    if (s->gpio.frame_sync_low == low) {
+        return;
+    }
+    uint32_t old_input = gpio_input_value(s, N1G_GPIOA_INPUT_VAL_OFFSET);
+    s->gpio.frame_sync_low = low;
+    gpio_latch_input_change(s, N1G_GPIOA_INPUT_VAL_OFFSET, old_input,
+                            gpio_input_value(s, N1G_GPIOA_INPUT_VAL_OFFSET));
+}
+
+/* The pin only toggles while its interrupt is enabled. Guests that ignore it,
+ * such as Rockbox, keep their idle fast path. */
+void n1g_dev_gpio_tick(n1g_state_t *s) {
+    if (!n1g_dev_gpio_frame_sync_enabled(s)) {
+        s->gpio.frame_sync_usec = 0u;
+        set_frame_sync(s, false);
+        return;
+    }
+    s->gpio.frame_sync_usec += s->opts.rtc_usec_per_tick;
+    if (s->gpio.frame_sync_usec >= N1G_FRAME_SYNC_PERIOD_USEC) {
+        /* One tick can span a whole pulse, so always produce the edge. */
+        s->gpio.frame_sync_usec %= N1G_FRAME_SYNC_PERIOD_USEC;
+        set_frame_sync(s, false);
+        set_frame_sync(s, true);
+    } else if (s->gpio.frame_sync_usec >= N1G_FRAME_SYNC_PULSE_USEC) {
+        set_frame_sync(s, false);
+    }
 }
 
 bool n1g_dev_gpio_set_hold(n1g_state_t *s, bool engaged) {

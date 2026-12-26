@@ -64,8 +64,10 @@ bool n1g_boot_reset(n1g_state_t *s) {
         }
     }
 
-    s->cpu[N1G_CORE_COP].halted = true;
-    s->cpucon.ctl[N1G_CORE_COP] = 0x80000000u;
+    /* The Rockbox bootloader wakes the COP before jumping to a .ipod image, and
+     * the image's startup code waits for the COP to put itself back to sleep. */
+    s->cpu[N1G_CORE_COP].halted = !s->cop_released_by_loader;
+    s->cpucon.ctl[N1G_CORE_COP] = s->cop_released_by_loader ? 0u : 0x80000000u;
     n1g_info(s, "boot reset profile=%s mode=%s entry=0x%08x cpsr=0x%08x svc_sp=0x%08x",
              s->opts.profile == N1G_PROFILE_APPLE ? "apple" : "rockbox",
              s->opts.boot_mode == N1G_BOOT_FLASH ? "flash" : "direct",

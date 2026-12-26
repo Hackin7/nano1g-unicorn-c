@@ -1,0 +1,39 @@
+plugins { id "com.android.application" }
+
+def repoRoot = rootProject.projectDir.parentFile
+def rockboxAssets = layout.buildDirectory.dir("rockboxAssets")
+
+android {
+    namespace "io.github.hackin7.nano1g"
+    compileSdk 34
+    defaultConfig {
+        applicationId "io.github.hackin7.nano1g"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "0.1"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // The emulator is an executable started from nativeLibraryDir, so it has to
+    // be extracted from the APK at install time.
+    packagingOptions { jniLibs { useLegacyPackaging true } }
+    sourceSets.main.assets.srcDir rockboxAssets
+}
+
+tasks.register("copyRockbox", Copy) {
+    def fixtures = new File(repoRoot, "fixtures/rockbox")
+    def firmware = new File(fixtures, "firmware/rockbox.ipod")
+    def disk = new File(fixtures, "images/ipodhd-rockbox-nano-gpt.img")
+    doFirst {
+        if (!firmware.exists() || !disk.exists())
+            throw new GradleException("Run scripts/fetch_rockbox.sh first")
+        if (!file("src/main/jniLibs").exists() || !file("src/main/assets/apple-loader.bin").exists())
+            throw new GradleException("Run android/build_native.sh first")
+    }
+    from firmware, disk
+    into rockboxAssets
+}
+preBuild.dependsOn copyRockbox
