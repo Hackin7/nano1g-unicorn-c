@@ -8,6 +8,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -157,6 +158,29 @@ final class Fat32 {
             if (size > 0xffffffffL) throw new IOException(name + " is too big");
             add(directory, name, 0x20, writeChain(in, size), size);
         }
+    }
+
+    /** Whether a file in the directory has the same contents, under any name. */
+    boolean holds(int directory, File file) throws IOException {
+        for (Entry entry : list(directory))
+            if (!entry.directory && entry.size == file.length() && matches(entry, file)) return true;
+        return false;
+    }
+
+    private boolean matches(Entry entry, File file) throws IOException {
+        try (RandomAccessFile other = new RandomAccessFile(file, "r")) {
+            long left = entry.size;
+            if (left == 0) return true;
+            for (int cluster : chain(entry.cluster)) {
+                int count = (int) Math.min(clusterSize, left);
+                byte[] theirs = new byte[count];
+                other.readFully(theirs);
+                if (!Arrays.equals(read(offset(cluster), count).array(), theirs)) return false;
+                left -= count;
+                if (left == 0) return true;
+            }
+        }
+        throw new IOException("the iPod's disk is damaged");
     }
 
     byte[] readFile(Entry file) throws IOException {

@@ -3,9 +3,11 @@ package io.github.hackin7.nano1g;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /** Copies music into a disk image, where Rockbox or Apple's firmware looks for it. */
@@ -28,15 +30,25 @@ final class MusicDisk {
     static int add(File image, boolean apple, List<Track> tracks) throws IOException {
         try (RandomAccessFile disk = new RandomAccessFile(image, "rw")) {
             Fat32 volume = new Fat32(disk);
-            long free = volume.freeBytes();
+            int folder = apple
+                    ? volume.directory(volume.directory(volume.directory(volume.root, "iPod_Control"), "Music"), "F00")
+                    : volume.directory(volume.root, "Music");
+            List<Track> fresh = new ArrayList<>();
             long needed = 0;
-            for (Track track : tracks) needed += track.file.length();
+            for (Track track : tracks) {
+                if (volume.holds(folder, track.file)) continue;
+                fresh.add(track);
+                needed += track.file.length();
+            }
+            long free = volume.freeBytes();
             if (needed > free)
                 throw new IOException("these songs need " + megabytes(needed + (1 << 20) - 1)
                         + " and the iPod has " + megabytes(free) + " free");
-            int added = apple ? addToApple(volume, tracks) : addToRockbox(volume, tracks);
+            if (fresh.isEmpty()) return 0;
+            if (apple) addToApple(volume, folder, fresh);
+            else addToRockbox(volume, folder, fresh);
             volume.flush();
-            return added;
+            return fresh.size();
         }
     }
 
@@ -44,44 +56,30 @@ final class MusicDisk {
         return (bytes >> 20) + " MB";
     }
 
-    private static int addToRockbox(Fat32 volume, List<Track> tracks) throws IOException {
-        int music = volume.directory(volume.root, "Music");
-        int added = 0;
+    private static void addToRockbox(Fat32 volume, int folder, List<Track> tracks) throws IOException {
         for (Track track : tracks) {
-            String name = fileName(track.name);
-            Fat32.Entry same = volume.find(music, name);
-            if (same != null && same.size == track.file.length()) continue;
-            int dot = name.lastIndexOf('.');
-            for (int i = 2; same != null; i++) {
-                String other = name.substring(0, dot) + " (" + i + ")" + name.substring(dot);
-                same = volume.find(music, other);
-                if (same == null) name = other;
-            }
-            volume.addFile(music, name, track.file);
-            added++;
+            String first = fileName(track.name);
+            int dot = first.lastIndexOf('.');
+            String name = first;
+            for (int i = 2; volume.find(folder, name) != null; i++)
+                name = first.substring(0, dot) + " (" + i + ")" + first.substring(dot);
+            volume.addFile(folder, name, track.file);
         }
-        return added;
     }
 
-    private static int addToApple(Fat32 volume, List<Track> tracks) throws IOException {
-        int control = volume.directory(volume.root, "iPod_Control");
-        int itunes = volume.directory(control, "iTunes");
-        int folder = volume.directory(volume.directory(control, "Music"), "F00");
+    private static void addToApple(Fat32 volume, int folder, List<Track> tracks) throws IOException {
+        int itunes = volume.directory(volume.directory(volume.root, "iPod_Control"), "iTunes");
         Fat32.Entry saved = volume.find(itunes, "iTunesDB");
         ITunesDb songs = saved != null && saved.size > 0 ? new ITunesDb(volume.readFile(saved)) : new ITunesDb();
-        int added = 0;
         int number = songs.count();
         for (Track track : tracks) {
-            if (songs.contains(track)) continue;
             String name;
-            do name = String.format(java.util.Locale.ROOT, "S%05d.%s", ++number, track.extension());
+            do name = String.format(Locale.ROOT, "S%05d.%s", ++number, track.extension());
             while (volume.find(folder, name) != null);
             volume.addFile(folder, name, track.file);
             songs.add(track, ":iPod_Control:Music:F00:" + name);
-            added++;
         }
-        if (added > 0) volume.writeFile(itunes, "iTunesDB", songs.toBytes());
-        return added;
+        volume.writeFile(itunes, "iTunesDB", songs.toBytes());
     }
 
     /** Drops the characters FAT does not allow. */

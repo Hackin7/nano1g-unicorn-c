@@ -64,22 +64,6 @@ final class ITunesDb {
         return songs.size();
     }
 
-    boolean contains(Track track) {
-        for (byte[] song : songs) {
-            ByteBuffer in = ByteBuffer.wrap(song).order(ByteOrder.LITTLE_ENDIAN);
-            if (in.getInt(0x24) == (int) track.file.length() && in.getInt(0x28) == track.milliseconds
-                    && track.title.equals(text(in, TITLE))) return true;
-        }
-        return false;
-    }
-
-    private static String text(ByteBuffer song, int type) {
-        for (int at = song.getInt(4); at + 40 <= song.capacity(); at += song.getInt(at + 8))
-            if (song.getInt(at + 12) == type)
-                return new String(song.array(), at + 40, song.getInt(at + 28), StandardCharsets.UTF_16LE);
-        return "";
-    }
-
     /** Adds a song stored at the given path, whose folders are separated by colons. */
     void add(Track track, String path) {
         String type = track.extension();
