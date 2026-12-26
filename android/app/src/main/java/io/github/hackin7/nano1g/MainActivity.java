@@ -284,7 +284,7 @@ public final class MainActivity extends Activity {
                 Log.e(TAG, "cannot install Apple firmware", e);
                 if (e instanceof EOFException) error = getString(R.string.incomplete);
                 else if (e instanceof UnknownHostException) error = getString(R.string.offline);
-                else error = e.getMessage();
+                else error = e.getMessage() != null ? e.getMessage() : e.toString();
             }
             File disk = part;
             String message = error;
