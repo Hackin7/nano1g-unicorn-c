@@ -18,6 +18,15 @@ src="$work/unicorn-$unicorn_tag"
 [ -d "$src" ] || git clone --quiet --depth 1 --branch "$unicorn_tag" \
   https://github.com/unicorn-engine/unicorn "$src"
 
+# The loader that starts Apple's firmware is ARM code for the emulated iPod, whatever the ABI.
+llvm=("$ndk"/toolchains/llvm/prebuilt/*/bin)
+assets="$root/android/app/src/main/assets"
+mkdir -p "$assets"
+"${llvm[0]}/clang" --target=armv4t-none-eabi -mcpu=arm7tdmi -c \
+  -o "$work/apple-loader.o" "$root/tests/stage0_sysinfo_osos_probe.S"
+"${llvm[0]}/ld.lld" -Ttext=0x40000000 -o "$work/apple-loader.elf" "$work/apple-loader.o"
+"${llvm[0]}/llvm-objcopy" -O binary -j .text "$work/apple-loader.elf" "$assets/apple-loader.bin"
+
 for abi in "$@"; do
   toolchain=(
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"

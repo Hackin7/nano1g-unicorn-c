@@ -173,6 +173,11 @@ The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It bundles the
 Rockbox firmware and disk; Apple firmware is not included. The emulator is
 paused and its disk saved whenever the app goes to the background.
 
+**Firmware…** in the app downloads Apple's 1.3.1 firmware from Apple, or opens
+an `.ipsw` you already have, and switches between Rockbox and Apple. The app
+builds the disk itself (`AppleDisk.java`) with a placeholder SysInfo and boots
+it with the `apple-stage0` loader, not Apple's boot ROM.
+
 ## Run
 
 ```bash

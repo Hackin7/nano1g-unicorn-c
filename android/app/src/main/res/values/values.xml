@@ -2,6 +2,20 @@
 <resources>
     <string name="app_name">iPod nano</string>
     <string name="start_failed">Could not start the emulator: %1$s</string>
+    <string name="choose_firmware">Firmware</string>
+    <string name="rockbox">Rockbox</string>
+    <string name="apple">Apple firmware</string>
+    <string name="current">%1$s (running)</string>
+    <string name="download">Download Apple 1.3.1 from Apple (18 MB)</string>
+    <string name="pick">Open an Apple .ipsw file</string>
+    <string name="replace_title">Replace Apple firmware?</string>
+    <string name="replace_message">This erases everything saved on the current Apple disk.</string>
+    <string name="replace">Replace</string>
+    <string name="installing">Installing Apple firmware</string>
+    <string name="install_failed">Could not install Apple firmware: %1$s</string>
+    <string name="incomplete">the file is incomplete</string>
+    <string name="offline">no connection to Apple</string>
+    <string name="no_picker">No app here can open files</string>
     <color name="desk">#c5c8ce</color>
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/desk</item>

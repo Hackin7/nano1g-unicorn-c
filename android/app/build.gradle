@@ -30,7 +30,7 @@ tasks.register("copyRockbox", Copy) {
     doFirst {
         if (!firmware.exists() || !disk.exists())
             throw new GradleException("Run scripts/fetch_rockbox.sh first")
-        if (!file("src/main/jniLibs").exists())
+        if (!file("src/main/jniLibs").exists() || !file("src/main/assets/apple-loader.bin").exists())
             throw new GradleException("Run android/build_native.sh first")
     }
     from firmware, disk
