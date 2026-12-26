@@ -45,6 +45,13 @@ int main(void) {
     failed |= expect(n1g_code_watch_changed(&w), "overlapping block from other bytes ignored");
 
     n1g_code_watch_reset(&w);
+    n1g_code_watch_block(&w, 0x300u, 8u);
+    ram[0x300] = 1u;
+    n1g_code_watch_block(&w, 0x300u, 8u);
+    ram[0x300] = 0u;
+    failed |= expect(n1g_code_watch_changed(&w), "same block run from other bytes ignored");
+
+    n1g_code_watch_reset(&w);
     n1g_code_watch_block(&w, sizeof(ram) - 4u, 8u);
     failed |= expect(n1g_code_watch_changed(&w), "untrackable block must force a flush");
 

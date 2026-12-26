@@ -44,6 +44,11 @@ static bool add_range(n1g_code_watch_t *w, uint32_t offset, uint32_t size) {
 
 void n1g_code_watch_block(n1g_code_watch_t *w, uint32_t offset, uint32_t size) {
     if (offset < w->ram_size && size <= w->block_size[offset / 2u]) {
+        /* The same code can run again through another address alias, or after
+         * the guest rewrote it, with a translation of different bytes. */
+        if (memcmp(w->copy + offset, w->ram + offset, size) != 0) {
+            w->stale = true;
+        }
         return;
     }
     if (offset >= w->ram_size || size > w->ram_size - offset || size > UINT16_MAX ||
