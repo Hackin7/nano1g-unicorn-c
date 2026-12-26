@@ -1893,6 +1893,34 @@ static void hook_apple_key_gate_write(uc_engine *uc,
     }
 }
 
+#define OPEN_BUS_PAGE 0x1000u
+#define OPEN_BUS_PAGES_MAX 256u
+
+static uint64_t open_bus_read(uc_engine *uc, uint64_t offset, unsigned size, void *user_data) {
+    (void)uc; (void)offset; (void)size; (void)user_data;
+    return 0;
+}
+
+static void open_bus_write(uc_engine *uc, uint64_t offset, unsigned size, uint64_t value, void *user_data) {
+    (void)uc; (void)offset; (void)size; (void)value; (void)user_data;
+}
+
+/* Apple's firmware reads a wild address through a null pointer when Notes opens,
+ * so an address nothing answers cannot be fatal on the real bus. */
+static bool map_open_bus(n1g_state_t *s, uc_engine *uc, uint64_t address, int size) {
+    uint64_t first = address & ~(uint64_t)(OPEN_BUS_PAGE - 1u);
+    uint64_t last = (address + (uint64_t)(size > 0 ? size : 1) - 1u) & ~(uint64_t)(OPEN_BUS_PAGE - 1u);
+    bool mapped = false;
+    for (uint64_t page = first; page <= last && page <= UINT32_MAX; page += OPEN_BUS_PAGE) {
+        if (s->open_bus_pages >= OPEN_BUS_PAGES_MAX) return false;
+        if (uc_mmio_map(uc, page, OPEN_BUS_PAGE, open_bus_read, NULL, open_bus_write, NULL) == UC_ERR_OK) {
+            s->open_bus_pages++;
+            mapped = true;
+        }
+    }
+    return mapped;
+}
+
 static bool hook_mem_invalid(uc_engine *uc,
                              uc_mem_type type,
                              uint64_t address,
@@ -1911,6 +1939,14 @@ static bool hook_mem_invalid(uc_engine *uc,
             return true;
         }
     }
+    if ((type == UC_MEM_READ_UNMAPPED || type == UC_MEM_WRITE_UNMAPPED) &&
+        map_open_bus(s, uc, address, size)) {
+        uint32_t from = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &from);
+        n1g_info(s, "open bus %s pc=0x%08x addr=0x%08llx",
+                 type == UC_MEM_READ_UNMAPPED ? "read" : "write", from, (unsigned long long)address);
+        return true;
+    }
     uint32_t pc = 0;
     uint32_t cpsr = 0;
     uint32_t regs[10] = {0};
@@ -1926,8 +1962,8 @@ static bool hook_mem_invalid(uc_engine *uc,
     uc_reg_read(uc, UC_ARM_REG_R7, &regs[7]);
     uc_reg_read(uc, UC_ARM_REG_SP, &regs[8]);
     uc_reg_read(uc, UC_ARM_REG_LR, &regs[9]);
-    n1g_log(s,
-            "invalid memory type=%d pc=0x%08x addr=0x%08llx size=%d value=0x%08llx r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x sp=0x%08x lr=0x%08x",
+    n1g_info(s,
+             "invalid memory type=%d pc=0x%08x addr=0x%08llx size=%d value=0x%08llx r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x sp=0x%08x lr=0x%08x",
             (int)type,
             pc,
             (unsigned long long)address,
@@ -2879,7 +2915,7 @@ static bool run_core(n1g_state_t *s, n1g_core_t core, uint32_t insns) {
     uint32_t pc = n1g_cpu_pc(s, core);
     uc_err err = uc_emu_start(s->cpu[core].uc, pc, UINT64_MAX, 0, insns);
     if (err != UC_ERR_OK) {
-        n1g_log(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
+        n1g_info(s, "uc_emu_start core=%d pc=0x%08x failed: %s", core, pc, uc_strerror(err));
         return false;
     }
     s->cpu[core].guest_insns += insns;
