@@ -414,8 +414,8 @@ Implemented foundation:
   and initializes CPU handoff registers.
 - Cache-control and memory-controller MMIO ranges are decoded through the
   central bus and preserve byte, halfword, and word register accesses.
-  Cache-control writes also flush Unicorn translation blocks so native guest
-  cache-maintenance operations can affect translated code.
+  A guest icache discard flushes Unicorn's translation blocks when RAM behind
+  code that has already run has changed since it was translated.
 - Timer and interrupt-controller reads preserve byte, halfword, and word
   access semantics; a native ARM smoke covers timer expiry, interrupt status,
   timer-value acknowledge, and one-shot disable behavior.

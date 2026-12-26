@@ -72,6 +72,7 @@ endif()
 
 set(NANO1G_SOURCES
   src/main.c
+  src/code_watch.c
   src/cpu_unicorn.c
   src/bus.c
   src/ram.c
@@ -224,6 +225,20 @@ if(BUILD_TESTING)
     endif()
   endif()
   add_test(NAME unicorn_tlb_unit COMMAND unicorn_tlb_unit)
+
+  add_executable(code_watch_unit
+    tests/test_code_watch.c
+    src/code_watch.c
+  )
+  target_include_directories(code_watch_unit PRIVATE include)
+  if(NANO1G_STRICT)
+    if(MSVC)
+      target_compile_options(code_watch_unit PRIVATE /W4)
+    else()
+      target_compile_options(code_watch_unit PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+  endif()
+  add_test(NAME code_watch_unit COMMAND code_watch_unit)
 
   add_executable(audio_path_unit
     tests/test_audio_path.c

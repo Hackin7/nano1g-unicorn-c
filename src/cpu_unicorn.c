@@ -2291,6 +2291,7 @@ static void hook_flash_write(uc_engine *uc,
     }
 
     n1g_dev_flash_write(s, (uint32_t)offset, (uint32_t)size, (uint32_t)value);
+    s->flash_code_stale = true;
     /* map_ptr guests read s->flash.bytes directly. Do not uc_mem_write here:
      * this runs inside the write-protect fault, and a nested mapping write
      * faults again. The retried store is discarded because the page stays
@@ -2659,7 +2660,26 @@ static bool add_apple_verbose_hooks(n1g_state_t *s, uc_engine *uc) {
            add_code_hook(s, uc, 0x10001afcu, 0x10001b00u);
 }
 
+static void hook_watch_code(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+    n1g_state_t *s = (n1g_state_t *)user_data;
+    uint32_t addr = (uint32_t)address;
+    (void)uc;
+    if (addr >= N1G_FASTRAM_BASE && addr < N1G_FASTRAM_BASE + N1G_FASTRAM_SIZE) {
+        n1g_code_watch_block(&s->fastram_code, addr - N1G_FASTRAM_BASE, size);
+    } else if ((addr >= N1G_SDRAM_ALIAS_BASE && addr <= N1G_SDRAM_ALIAS_END) ||
+               (addr >= N1G_SDRAM_BASE && addr <= N1G_SDRAM_MIRROR_END) ||
+               (addr >= N1G_SDRAM_SIZE && addr < 4u * N1G_SDRAM_SIZE) ||
+               (addr < N1G_SDRAM_SIZE && s->low0_map == N1G_LOW0_RAM)) {
+        n1g_code_watch_block(&s->sdram_code, addr % N1G_SDRAM_SIZE, size);
+    }
+}
+
 bool n1g_cpu_init(n1g_state_t *s) {
+    if (!n1g_code_watch_init(&s->sdram_code, s->ram.sdram, N1G_SDRAM_SIZE) ||
+        !n1g_code_watch_init(&s->fastram_code, s->ram.fastram, N1G_FASTRAM_SIZE)) {
+        n1g_info(s, "code watch allocation failed");
+        return false;
+    }
     for (int i = 0; i < N1G_CORE_COUNT; i++) {
         uc_err err = uc_open(UC_ARCH_ARM, UC_MODE_ARM | UC_MODE_LITTLE_ENDIAN, &s->cpu[i].uc);
         if (err != UC_ERR_OK) {
@@ -2678,6 +2698,10 @@ bool n1g_cpu_init(n1g_state_t *s) {
         }
         s->cpu[i].running = true;
         s->cpu[i].halted = false;
+        if (!s->opts.virtual_memmap &&
+            !add_hook_checked(s, s->cpu[i].uc, UC_HOOK_BLOCK, (void *)hook_watch_code, 1, 0)) {
+            return false;
+        }
         if (s->opts.trace_pc &&
             !add_hook_checked(s, s->cpu[i].uc, UC_HOOK_BLOCK, (void *)hook_block, 1, 0)) {
             return false;
@@ -2736,6 +2760,8 @@ void n1g_cpu_destroy(n1g_state_t *s) {
         s->mmio_contexts[i] = NULL;
     }
     s->mmio_context_count = 0;
+    n1g_code_watch_destroy(&s->sdram_code);
+    n1g_code_watch_destroy(&s->fastram_code);
 }
 
 bool n1g_cpu_map_memory(n1g_state_t *s) {
@@ -2936,7 +2962,21 @@ void n1g_cpu_raise_irq(n1g_state_t *s, n1g_core_t core) {
     uc_emu_stop(s->cpu[core].uc);
 }
 
+void n1g_cpu_discard_icache(n1g_state_t *s) {
+    /* Flushing Unicorn TBs from inside an executing MMIO hook frees the block
+     * being executed, so defer: the mmio callback stops emulation and the main
+     * loop flushes between slices. */
+    if (s->opts.virtual_memmap || s->flash_code_stale ||
+        n1g_code_watch_changed(&s->sdram_code) ||
+        n1g_code_watch_changed(&s->fastram_code)) {
+        s->tb_flush_pending = true;
+    }
+}
+
 void n1g_cpu_flush_tb(n1g_state_t *s) {
+    n1g_code_watch_reset(&s->sdram_code);
+    n1g_code_watch_reset(&s->fastram_code);
+    s->flash_code_stale = false;
 #if defined(uc_ctl_flush_tb)
     for (int i = 0; i < N1G_CORE_COUNT; i++) {
         if (s->cpu[i].uc) {

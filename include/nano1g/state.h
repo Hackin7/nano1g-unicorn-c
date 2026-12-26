@@ -1,6 +1,7 @@
 #ifndef NANO1G_STATE_H
 #define NANO1G_STATE_H
 
+#include "nano1g/code_watch.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -530,6 +531,9 @@ typedef struct n1g_state {
     n1g_low0_map_t low0_map;
     bool flash_alias_mapped;
     bool tb_flush_pending;
+    n1g_code_watch_t sdram_code;
+    n1g_code_watch_t fastram_code;
+    bool flash_code_stale;
     n1g_input_script_t input_script_state;
 } n1g_state_t;
 

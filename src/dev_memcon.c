@@ -55,11 +55,7 @@ void n1g_dev_memcon_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32
         (aligned >= 0x4000u && aligned < 0x8000u) ||
         (aligned == 0xf044u && (value & 0x4u) != 0);
     if (icache_discard) {
-        /* Flushing Unicorn TBs from inside an executing MMIO hook frees the
-         * block being executed, so defer: the mmio callback stops emulation
-         * and the main loop flushes between slices.
-         *
-         * Debounce to one flush per discard burst: the guest invalidate loop
+        /* Debounce to one flush per discard burst: the guest invalidate loop
          * writes 512 status words for one logical icache discard, and the
          * code bytes it covers were already written before the loop began,
          * so the first flush of a burst is sufficient. */
@@ -67,7 +63,7 @@ void n1g_dev_memcon_write(n1g_state_t *s, uint32_t offset, uint32_t size, uint32
         if (!s->tb_flush_pending &&
             (last_flush_request_tick == ~0ull ||
              s->counters.device_ticks - last_flush_request_tick >= 16u)) {
-            s->tb_flush_pending = true;
+            n1g_cpu_discard_icache(s);
         }
         last_flush_request_tick = s->counters.device_ticks;
     }
