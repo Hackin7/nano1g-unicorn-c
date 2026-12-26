@@ -27,6 +27,7 @@ for abi in "$@"; do
     -DUNICORN_ARCH=arm -DBUILD_SHARED_LIBS=OFF -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF
   cmake --build "$work/$abi/unicorn" -j"$(nproc)"
   cmake -S "$root" -B "$work/$abi/nano1g" "${toolchain[@]}" -DBUILD_TESTING=OFF \
+    -DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,max-page-size=16384 \
     -DUNICORN_INCLUDE_DIR="$src/include" \
     -DUNICORN_LIBRARY="$work/$abi/unicorn/libunicorn.a"
   cmake --build "$work/$abi/nano1g" -j"$(nproc)" --target nano1g
